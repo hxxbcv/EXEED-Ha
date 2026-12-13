@@ -121,7 +121,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 左后胎压 | `leftRearTyrekPa` | sensor | kPa |
 | 右后胎压 | `rightRearTyrekPa` | sensor | kPa |
 | 充电状态 ⚠️ | `chargingFlag` | sensor | — |
-| 车锁 ⚠️ | `doorLock` | binary | 开/关 |
+| 车锁 | `doorLock` | sensor | 上锁 / 解锁 |
 | 左前门 | `frontLeftDoor` | binary | 开/关 |
 | 右前门 | `frontRightDoor` | binary | 开/关 |
 | 左后门 | `backLeftDoor` | binary | 开/关 |
@@ -137,16 +137,16 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 
 | 实体 | 字段 | 类型 | 单位 |
 |---|---|---|---|
-| 左前车窗 ⚠️ | `frontLeftWindowState` | sensor | — |
-| 右前车窗 ⚠️ | `frontRightWindowState` | sensor | — |
-| 左后车窗 ⚠️ | `backLeftWindowState` | sensor | — |
-| 右后车窗 ⚠️ | `backRightWindowState` | sensor | — |
+| 左前车窗 | `frontLeftWindowState` | sensor | 原始值 |
+| 右前车窗 | `frontRightWindowState` | sensor | 原始值 |
+| 左后车窗 | `backLeftWindowState` | sensor | 原始值 |
+| 右后车窗 | `backRightWindowState` | sensor | 原始值 |
 | 挡位 | `gearState` | sensor | P/R/D |
 | 车速 | `speedCar` | sensor | km/h |
 | 电池状态 ⚠️ | `bmsState` | sensor | — |
 | 充电枪 ⚠️ | `chargingGun` | binary | 开/关 |
 | 充电口 | `chargingCoverState` | sensor | 关/开（1=打开 0=关闭） |
-| 空调 ⚠️ | `airState` | binary | 开/关 |
+| 空调 | `airState` | sensor | 开启 / 关闭 |
 | 发动机 ⚠️ | `engineState` | binary | 开/关 |
 | 在线 | `online` | binary | 开/关 |
 | 防盗状态 ⚠️ | `carAntiTheftState` | sensor | — |
@@ -168,7 +168,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 平均油耗 | `averageFuel` | sensor | L/100km |
 | 总电压 ⚠️ | `totalVoltage` | sensor | V |
 | 总电流 ⚠️ | `totalCurrent` | sensor | A |
-| 主驾设定温度 ⚠️ | `lAreaTemp` | sensor | °C |
+| 主驾设定温度 | `lAreaTemp` | sensor | °C |
 
 另有一个 `device_tracker` 实体（车辆位置，`source_type: gps`），其属性里也带 `地址`。
 
@@ -256,24 +256,24 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 实体 | 字段 | 类型 | 单位 |
 |---|---|---|---|
 | 上电计时状态 ⚠️ | `powerOnCountingStatus` | sensor | — |
-| 中排座椅加热 ⚠️ | `mSeatHeatingState2` | sensor | — |
-| 中排座椅通风 ⚠️ | `mSeatVentilateState2` | sensor | — |
-| 主驾座椅加热 ⚠️ | `dSeatHeatingState` | sensor | — |
-| 主驾座椅通风 ⚠️ | `dSeatVentilateState` | sensor | — |
+| 中排座椅加热 | `mSeatHeatingState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 中排座椅通风 | `mSeatVentilateState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 主驾座椅加热 | `dSeatHeatingState` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 主驾座椅通风 | `dSeatVentilateState` | sensor | 0=关闭，1/2/3=一/二/三档 |
 | 前备箱 ⚠️ | `frontTrunkState` | binary | — |
 | 前风挡加热 ⚠️ | `fWinHeatingState` | binary | — |
-| 副驾座椅加热 ⚠️ | `pSeatHeatingState` | sensor | — |
-| 副驾座椅通风 ⚠️ | `pSeatVentilateState` | sensor | — |
-| 右后座椅加热 ⚠️ | `rSeatHeatingState2` | sensor | — |
-| 右后座椅通风 ⚠️ | `rSeatVentilateState2` | sensor | — |
+| 副驾座椅加热 | `pSeatHeatingState` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 副驾座椅通风 | `pSeatVentilateState` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 右后座椅加热 | `rSeatHeatingState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 右后座椅通风 | `rSeatVentilateState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
 | 后备箱锁 ⚠️ | `trunkLock` | binary | — |
 | 后视镜加热 ⚠️ | `rearviewMirrorHeatingState` | binary | — |
 | 后风挡加热 ⚠️ | `rWinHeatingState` | binary | — |
-| 哨兵模式 ⚠️ | `sentinelMode` | sensor | — |
+| 哨兵模式 | `sentinelMode` | sensor | 原始值 |
 | 尾翼状态 ⚠️ | `carSpoilerState` | sensor | — |
 | 尾门动作状态 ⚠️ | `liftgateOperateState` | sensor | — |
-| 左后座椅加热 ⚠️ | `lSeatHeatingState2` | sensor | — |
-| 左后座椅通风 ⚠️ | `lSeatVentilateState2` | sensor | — |
+| 左后座椅加热 | `lSeatHeatingState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
+| 左后座椅通风 | `lSeatVentilateState2` | sensor | 0=关闭，1/2/3=一/二/三档 |
 | 手套箱 ⚠️ | `gloveBoxState` | binary | — |
 | 指令执行时间 ⚠️ | `carExecuteTime` | sensor | — |
 | 方向盘加热 | `steerWheelHeatLevel` | sensor | 一档/二档/三档/关闭（1/2/3/4） |
@@ -286,7 +286,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 车辆就绪状态 ⚠️ | `carReadyStatus` | sensor | — |
 | 车辆最后上报时间 | `time` | sensor | — |
 | 遮阳帘动作状态 ⚠️ | `sunshadeMoveState` | sensor | — |
-| 高压系统状态 ⚠️ | `hVoltageState` | sensor | — |
+| 高压系统状态 | `hVoltageState` | sensor | 断开 / 接通 |
 
 #### 状态标记与时间（3）
 
