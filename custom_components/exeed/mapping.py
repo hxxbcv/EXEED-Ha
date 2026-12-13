@@ -207,6 +207,44 @@ ENTITIES: list[dict] = [
 FIELD_COUNT = 119
 
 # 哨兵值（无数据）——直接当作未知，避免把 65535 km 显示成实体状态
+# 额外实体（不属于 119 个车况字段）：unique_id 后缀 -> 平台
+EXTRA_ENTITIES = {
+    "___coord": "sensor",
+    "___place": "sensor",
+    "_location": "device_tracker",
+}
+
+
+def expected_domains(entry_id: str) -> dict[str, str]:
+    """unique_id -> 该实体当前应属于的平台（domain）。"""
+    expected = {
+        f"{entry_id}_{e['key']}": "binary_sensor" if e.get("kind") == "binary" else "sensor"
+        for e in ENTITIES
+    }
+    for suffix, domain in EXTRA_ENTITIES.items():
+        expected[f"{entry_id}{suffix}"] = domain
+    return expected
+
+
+def orphan_reason(
+    expected: dict[str, str], entry_id: str, unique_id: str, domain: str
+) -> str | None:
+    """判定一个注册表条目是否为孤儿；是则返回原因，否则 None。
+
+    HA 的实体注册表以 (domain, platform, unique_id) 为唯一键，平台发生变化
+    （sensor -> binary_sensor 等）时旧条目不会被替换而是与新条目并存，因此
+    必须同时比对 domain。
+    """
+    if not unique_id.startswith(f"{entry_id}_"):
+        return None
+    want = expected.get(unique_id)
+    if want is None:
+        return "已从定义移除"
+    if domain != want:
+        return f"平台变更 {domain}→{want}"
+    return None
+
+
 INVALID_VALUES = {"65535", "65535.0", "65535.00"}
 
 

@@ -219,12 +219,37 @@ def test_address_and_gear():
         check(state == expect, f"挡位 {raw} -> {expect}")
 
 
+def test_orphan_cleanup() -> None:
+    print("[7] 孤儿实体判定（平台变更必须清理）")
+    entry = "abc123"
+    exp = mapping.expected_domains(entry)
+    check(len(exp) == len(mapping.ENTITIES) + 3, "期望实体表 = 119 字段 + 3 附加")
+    check(exp[f"{entry}_doorLock"] == "binary_sensor", "车锁期望为 binary_sensor")
+    check(exp[f"{entry}_electricitySurplus"] == "sensor", "续航期望为 sensor")
+    check(exp[f"{entry}___coord"] == "sensor" and exp[f"{entry}_location"] == "device_tracker",
+          "附加实体平台正确")
+
+    # 正常条目：不应删除
+    check(mapping.orphan_reason(exp, entry, f"{entry}_doorLock", "binary_sensor") is None,
+          "平台一致的实体保留")
+    # 平台变更留下的旧副本：必须删除（本次 131≠122 的根因）
+    r = mapping.orphan_reason(exp, entry, f"{entry}_doorLock", "sensor")
+    check(r is not None and "平台变更" in r, "旧 sensor 副本被判为孤儿")
+    # 定义里已经没有的 key
+    check(mapping.orphan_reason(exp, entry, f"{entry}_steeringWheelState", "binary_sensor") is not None,
+          "已删除定义的实体被判为孤儿")
+    # 别的配置条目的 unique_id 不碰
+    check(mapping.orphan_reason(exp, entry, "other_doorLock", "sensor") is None,
+          "其它条目的实体不受影响")
+
+
 def main() -> int:
     test_signatures()
     test_mapping()
     test_token_normalize()
     test_coord_system()
     test_address_and_gear()
+    test_orphan_cleanup()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))
