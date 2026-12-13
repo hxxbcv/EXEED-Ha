@@ -31,12 +31,10 @@ class ExeedEntity(CoordinatorEntity):
             self._attr_state_class = entity["state_class"]
         # 图标来源（优先级从高到低）：
         # 1. icon_on / icon_off 按状态切换（见下面的 icon property）；
-        # 2. mapping 里显式写的 icon（sensor 用）；
-        # 3. HA 的 device_class 内置图标（binary 全部走这条，图标随状态变化）。
-        # binary 实体即使写了 icon 也不用，否则会盖掉 device_class 的动态图标；
-        # battery 类的 sensor 同理，交给前端按电量画电池。
-        is_binary = entity.get("kind") == "binary"
-        if is_binary or entity.get("device_class") == "battery":
+        # 2. mapping 里显式写的 icon；
+        # 3. HA 的 device_class 内置图标（车锁、胎压告警等仍走这条，随状态变化）。
+        # battery 类 sensor 例外：不写死图标，交给前端按电量画电池。
+        if entity.get("device_class") == "battery":
             self._attr_icon = None
         else:
             self._attr_icon = entity.get("icon")

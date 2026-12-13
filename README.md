@@ -296,7 +296,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 |---|---|---|---|
 | 充电后平均车速 | `afterChargingAverageSpeed` | sensor | km/h |
 | 加油后平均车速 | `afterAddOilAverageSpeed` | sensor | km/h |
-| 平均能量损耗 ⚠️ | `avgEnergyLoss` | sensor | kWh/100km |
+| 平均能量损耗 ⚠️ | `avgEnergyLoss` | sensor | kWh/100km（云端未上报时为 0，属性 `reported=false`） |
 
 ---
 

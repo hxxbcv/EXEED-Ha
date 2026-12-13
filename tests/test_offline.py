@@ -172,10 +172,9 @@ def test_address_and_gear():
     charge_cover = next(e for e in mapping.ENTITIES if e["key"] == "chargingCoverState")
     check(charge_cover["kind"] == "binary" and charge_cover.get("device_class") == "opening",
           "充电口是 binary + opening（1=打开 -> on）")
-    check(charge_cover.get("icon_on") and charge_cover.get("icon_off"),
-          "充电口有开/关两套图标")
-    check(mapping.to_state(charge_cover, {"chargingCoverState": "1"})[0] == "on", "充电口 1=已插入")
-    check(mapping.to_state(charge_cover, {"chargingCoverState": "0"})[0] == "off", "充电口 0=未插入")
+    check(charge_cover.get("icon") == "mdi:car-door", "充电口图标 mdi:car-door")
+    check(mapping.to_state(charge_cover, {"chargingCoverState": "1"})[0] == "on", "充电口 1=打开")
+    check(mapping.to_state(charge_cover, {"chargingCoverState": "0"})[0] == "off", "充电口 0=关闭")
 
     # v0.4.0：开关量改成 binary + device_class，其余实体补齐图标
     by_key = {e["key"]: e for e in mapping.ENTITIES}
@@ -248,6 +247,17 @@ def test_orphan_cleanup() -> None:
           "其它条目的实体不受影响")
 
 
+def test_invalid_zero() -> None:
+    print("[9] 哨兵值按需归零")
+    ent = next(e for e in mapping.ENTITIES if e["key"] == "avgEnergyLoss")
+    state, attrs = mapping.to_state(ent, {"avgEnergyLoss": "65535"})
+    check(state == 0 and attrs.get("reported") is False,
+          "平均能量损耗 65535 -> 0 且 reported=false")
+    other = next(e for e in mapping.ENTITIES if e["key"] == "batteryPackInsulation")
+    check(mapping.to_state(other, {"batteryPackInsulation": "65535"})[0] is None,
+          "其余实体 65535 仍为未知")
+
+
 def test_icons() -> None:
     print("[8] 图标来源")
     missing = [
@@ -255,8 +265,21 @@ def test_icons() -> None:
         if not (e.get("icon") or e.get("device_class") or e.get("icon_on"))
     ]
     check(not missing, "119 个实体都有图标来源")
-    check(all(not e.get("icon") for e in mapping.ENTITIES if e["kind"] == "binary"),
-          "binary 不再写死图标（交给 device_class 随状态变化）")
+    # 用户指定图标覆盖 device_class 动态图标；没指定的仍走 device_class
+    want_icon = {
+        "frontLeftDoor": "mdi:car-door", "frontRightDoor": "mdi:car-door",
+        "backLeftDoor": "mdi:car-door", "backRightDoor": "mdi:car-door",
+        "frontLeftWindowState": "mdi:car-door", "frontRightWindowState": "mdi:car-door",
+        "backLeftWindowState": "mdi:car-door", "backRightWindowState": "mdi:car-door",
+        "gloveBoxState": "mdi:car-door", "chargingCoverState": "mdi:car-door",
+        "engineState": "mdi:engine", "frontTrunkState": "mdi:car", "hood": "mdi:car",
+        "trunkDoor": "mdi:car-back", "airState": "mdi:air-conditioner",
+        "chargingGun": "mdi:ev-plug-ccs2", "chargingGunDc": "mdi:ev-plug-ccs2",
+        "hVoltageState": "mdi:flash",
+    }
+    by_key_icon = {e["key"]: e.get("icon") for e in mapping.ENTITIES}
+    bad = [f"{k}->{by_key_icon.get(k)}" for k, v in want_icon.items() if by_key_icon.get(k) != v]
+    check(not bad, "指定图标已生效" + ("" if not bad else f": {bad}"))
     no_dc = [e["key"] for e in mapping.ENTITIES if e["kind"] == "binary" and not e.get("device_class")]
     check(not no_dc, "所有 binary 都有 device_class")
     dc = {e["key"]: e.get("device_class") for e in mapping.ENTITIES if e.get("device_class")}
@@ -273,6 +296,7 @@ def main() -> int:
     test_address_and_gear()
     test_orphan_cleanup()
     test_icons()
+    test_invalid_zero()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))

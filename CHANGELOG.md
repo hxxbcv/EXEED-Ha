@@ -2,6 +2,12 @@
 
 本文件从 v0.4.2 起补齐历史记录（此前只写到 v0.3.0，中间版本按 git 提交补写）。
 
+## v0.4.3
+- **图标改为按用户指定固定使用**（覆盖 `device_class` 动态图标）：充电口、四个车门、四个车窗、手套箱 `mdi:car-door`；发动机 `mdi:engine`；前备箱、前机舱盖 `mdi:car`；后备箱 `mdi:car-back`；空调 `mdi:air-conditioner`；充电枪（交流/直流）`mdi:ev-plug-ccs2`；高压系统状态 `mdi:flash`。v0.4.2 的「binary 一律用 device_class 图标」策略撤销，优先级恢复为显式 `icon` > `device_class`
+- 说明：MDI 里没有 `mdi:ev-plug-ccs` 这个图标（只有 `ev-plug-ccs1` / `ev-plug-ccs2` / `ev-plug-chademo` / `ev-plug-tesla` / `ev-plug-type1` / `ev-plug-type2`），充电枪取 `ev-plug-ccs2`
+- **修复「平均能量损耗」一直不可用**：该字段云端未上算时报 `65535`（哨兵值），此前一律按无效处理导致实体永远不可用。现在该实体对哨兵值显示 `0`，属性里保留 `raw_value=65535`、`reported=false` 标明是云端未上报而非真实 0；其余实体的哨兵值仍按未知处理
+- 离线测试新增：18 个指定图标逐一校验、平均能量损耗 65535→0 且 `reported=false`、其余实体哨兵值仍为未知
+
 ## v0.4.2
 - **修复车锁显示反了**：HA 的 `binary_sensor` `lock` 类语义是 **on=未锁定、off=已锁定**，之前按「on=已锁定」映射，导致车真锁着却显示「未锁定」。现改为云端 `1`（解锁）→ `on`、`0`（上锁）→ `off`；后备箱锁同口径
 - 充电口 `device_class` 由 `plug` 改为 `opening`（显示「打开 / 关闭」），并按状态切换 `mdi:ev-plug-ccs2` / `mdi:power-plug-off` 两个图标
