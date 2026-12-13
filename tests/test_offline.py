@@ -81,7 +81,10 @@ def test_mapping() -> None:
     check(got["odometer"][0] == 27738.0, "总里程 27738 km")
     check(got["leftFrontTyrekPa"][0] == 235, "左前胎压 235 kPa")
     check(got["inCarTemperature"][0] == 15.5, "车内温度 15.5°C")
-    check(got["doorLock"][0] == "on", "车锁 0=已锁定（binary on）")
+    # HA 的 binary_sensor lock 类：on=未锁定、off=已锁定；云端 0=上锁、1=解锁
+    check(got["doorLock"][0] == "off", "车锁 0=上锁 -> off（显示已锁定）")
+    lock_ent = next(e for e in mapping.ENTITIES if e["key"] == "doorLock")
+    check(mapping.to_state(lock_ent, {"doorLock": "1"})[0] == "on", "车锁 1=解锁 -> on（显示未锁定）")
     check(got["frontLeftDoor"][0] == "off", "左前门 = off")
     check(got["online"][0] == "off", "在线 = off")
     check(str(got["chargingFlag"][0]) == "3", "未证实字段保留原始值")
@@ -167,8 +170,10 @@ def test_address_and_gear():
     check(geocode.wgs84_to_gcj02(40.0, -74.0) == (40.0, -74.0), "境外不转换")
 
     charge_cover = next(e for e in mapping.ENTITIES if e["key"] == "chargingCoverState")
-    check(charge_cover["kind"] == "binary" and charge_cover.get("device_class") == "plug",
-          "充电口是 binary + plug")
+    check(charge_cover["kind"] == "binary" and charge_cover.get("device_class") == "opening",
+          "充电口是 binary + opening（1=打开 -> on）")
+    check(charge_cover.get("icon_on") and charge_cover.get("icon_off"),
+          "充电口有开/关两套图标")
     check(mapping.to_state(charge_cover, {"chargingCoverState": "1"})[0] == "on", "充电口 1=已插入")
     check(mapping.to_state(charge_cover, {"chargingCoverState": "0"})[0] == "off", "充电口 0=未插入")
 
@@ -243,6 +248,23 @@ def test_orphan_cleanup() -> None:
           "其它条目的实体不受影响")
 
 
+def test_icons() -> None:
+    print("[8] 图标来源")
+    missing = [
+        e["key"] for e in mapping.ENTITIES
+        if not (e.get("icon") or e.get("device_class") or e.get("icon_on"))
+    ]
+    check(not missing, "119 个实体都有图标来源")
+    check(all(not e.get("icon") for e in mapping.ENTITIES if e["kind"] == "binary"),
+          "binary 不再写死图标（交给 device_class 随状态变化）")
+    no_dc = [e["key"] for e in mapping.ENTITIES if e["kind"] == "binary" and not e.get("device_class")]
+    check(not no_dc, "所有 binary 都有 device_class")
+    dc = {e["key"]: e.get("device_class") for e in mapping.ENTITIES if e.get("device_class")}
+    check(dc["trunkDoor"] == "opening" and dc["chargingGun"] == "plug"
+          and dc["lFrontTyreCall"] == "problem" and dc["online"] == "connectivity",
+          "关键 binary 的 device_class 正确")
+
+
 def main() -> int:
     test_signatures()
     test_mapping()
@@ -250,6 +272,7 @@ def main() -> int:
     test_coord_system()
     test_address_and_gear()
     test_orphan_cleanup()
+    test_icons()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))

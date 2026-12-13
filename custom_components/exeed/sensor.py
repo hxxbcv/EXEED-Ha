@@ -63,22 +63,6 @@ class ExeedSensor(ExeedEntity, SensorEntity):
             value = value.replace(tzinfo=tz or dt_util.UTC)
         return value
 
-    @property
-    def icon(self):
-        key = self._entity["key"]
-        return {
-            "electricitySurplus": "mdi:battery-high",
-            "oilSurplus": "mdi:gas-station",
-            "odometer": "mdi:counter",
-            "chargingFlag": "mdi:ev-station",
-            "inCarTemperature": "mdi:thermometer-auto",
-            "vcuElectricitymileage": "mdi:map-marker-distance",
-            "vcuFuelMileage": "mdi:gas-station-outline",
-            "systemDatetime": "mdi:clock-outline",
-            "gearState": "mdi:car-shift-pattern",
-            "speedCar": "mdi:speedometer",
-        }.get(key)
-
 
 class ExeedCoordinateSensor(ExeedEntity, SensorEntity):
     """车辆位置：优先显示逆地理编码出的中文地址，失败时退回 lat, lon。

@@ -1,13 +1,67 @@
 # Changelog
 
+本文件从 v0.4.2 起补齐历史记录（此前只写到 v0.3.0，中间版本按 git 提交补写）。
+
+## v0.4.2
+- **修复车锁显示反了**：HA 的 `binary_sensor` `lock` 类语义是 **on=未锁定、off=已锁定**，之前按「on=已锁定」映射，导致车真锁着却显示「未锁定」。现改为云端 `1`（解锁）→ `on`、`0`（上锁）→ `off`；后备箱锁同口径
+- 充电口 `device_class` 由 `plug` 改为 `opening`（显示「打开 / 关闭」），并按状态切换 `mdi:ev-plug-ccs2` / `mdi:power-plug-off` 两个图标
+- **修复所有 binary 实体图标都是车门**：`ExeedBinarySensor.icon` 里有个兜底 `mdi:car-door`，把 `device_class` 的动态图标全盖掉了。现在 binary 一律交给 `device_class`（车门 `door-closed/door-open`、充电枪 `power-plug-off/power-plug`、胎压告警 `check-circle/alert-circle`、加热 `thermometer/fire`、在线 `close-network-outline/check-network-outline` 等），并删掉 mapping 里 22 个 binary 上写死的图标
+- 图标改为统一在 `ExeedEntity` 里决定优先级：`icon_on`/`icon_off`（随状态） > mapping 显式 `icon` > `device_class` 内置图标；此前 `mapping.py` 里的 `icon` 字段其实从未被读取，sensor 平台用的是另一份写死的字典
+- 删除 `sensor.py` 里重复的图标字典，`binary_sensor.py` 里重复的图标属性，图标只在 mapping 一处维护
+- 离线测试新增：车锁双向语义、充电口 `opening`、119 实体图标来源全覆盖、binary 不得写死图标
+
 ## v0.4.1
-- **修复孤儿实体没有被清理**：HA 的实体注册表以 `(domain, platform, unique_id)` 为唯一键，实体从 `sensor` 改成 `binary_sensor` 时旧条目不会被替换、而是与新条目并存（表现为实体数 131 而不是 122）。清理逻辑现在同时比对 `unique_id` 和平台：定义里已删除的、或平台与当前定义不符的条目都会自动移除
-- 清理函数改为返回删除数量并打印每个被删实体及原因（`(已从定义移除)` / `(平台变更 sensor→binary_sensor)`），便于日志排查
-- 判定逻辑抽成 `mapping.expected_domains()` / `mapping.orphan_reason()` 两个纯函数，离线测试新增 8 条断言
+- **修复孤儿实体没被清理**：HA 实体注册表以 `(domain, platform, unique_id)` 为唯一键，实体从 `sensor` 改成 `binary_sensor` 时旧条目不会替换而是并存（表现为实体数 131 而不是 122）。清理逻辑现在同时比对 unique_id 与平台，平台不符的旧副本会被删除
+- 清理结果写入日志（每个被删实体附带原因：`已从定义移除` / `平台变更 sensor→binary_sensor`）
+- 判定逻辑抽成纯函数 `mapping.expected_domains()` / `mapping.orphan_reason()`，离线测试 8 条断言
+
+## v0.4.0
+- 开关量实体改为 `binary_sensor` + `device_class`，直接使用 HA 内置的开关图标：车锁 `lock`、空调 `power`、充电枪/充电口 `plug`、高压系统 `power`、在线 `connectivity`、四门 `door`、后备箱/前备箱/手套箱/前机舱盖 `opening`、后备箱锁 `lock`、发动机 `running`、前/后风挡与后视镜加热 `heat`、电量提醒与四个胎压告警 `problem`（0=正常）
+- 防盗状态、车辆就绪状态语义未确认，继续显示原始值
+- 119 个实体补齐图标来源
+- 新增孤儿实体自动清理：每次加载时删除本条目下已不存在于当前定义的实体
+
+## v0.3.9
+- 确认车锁、高压系统、座椅加热/通风、空调的云端取值语义：`doorLock` 0=上锁 1=解锁、`hVoltageState` 0=断开 1=接通、座椅 0=关闭 1/2/3=一/二/三档、`airState` 云端 0=开启 1=关闭（与实际相反）
+- 车窗、哨兵模式、尾翼、尾门/遮阳帘动作状态不再猜测，一律显示云端原始值
+- 主驾设定温度确认
+
+## v0.3.8
+- 修复坐标系转换在扁平 payload 形态下没有生效：`payload_to_wgs84()` 现在同时兼容 `{"data": "<json 字符串>"}` 与扁平日志两种响应形态，`device_tracker` 终于能正确显示「在家」
+
+## v0.3.7
+- 云端经纬度是 GCJ-02、HA 的 zone 用 WGS-84，固定差 400–500 米（实测原始 571 米、转换后 131 米）。取数后统一转换为 WGS-84（`gcj02_to_wgs84()`，迭代两次，往返误差 <2 米）；逆地理编码仍用原始坐标，避免多耗配额
+- 全历史清理文档/测试里的真实小区名、街道与经纬度
+
+## v0.3.6
+- 仓库迁到 `hxxbcv/EXEED-Ha`，同步 manifest 与 README badge；删除「source-available」措辞
+
+## v0.3.5
+- **修复 18 个 binary 实体全部显示「未知」**：`ExeedBinarySensor` 缺 `is_on`（HA 只看 `is_on`，不看 `native_value`）
+- README 实体表折叠，减少滚动
+
+## v0.3.4
+- 方向盘加热合并为一个档位实体（`steerWheelHeatLevel`：1/2/3=一/二/三档，4=关闭），删除语义不明的 `steeringWheelState` 开关，并清理旧实体
+- 删除所有未确认字段的猜测枚举（10 个座椅、尾翼、尾门动作、遮阳帘动作、空气净化、车辆就绪、高压状态、哨兵模式），改显原始值
+- 实体数 123 → 122
+
+## v0.3.3
+- 充电口改回文本 sensor（`0=关闭`、`1=打开`），避免 v0.3.2 短暂的 binary 版本造成新旧实体并存
+- 剩余充电时长只做「x 小时 x 分」格式化，不再猜测「已充满/未在充电」
+
+## v0.3.2
+- 批量确认真实语义：充电后平均能耗/速度/里程、加油后三项、空调电流/电压、能量分配四项、平均电耗/油耗、VCU 四档续航、四轮胎压与胎温
+- 新增 `慢充功率`（`acCurrent × acVoltage / 1000`，未充电为 0）
+- 6 个与 VCU 通道重复的旧口径续航实体默认禁用
+- 迁移改用 `homeassistant.helpers.storage.Store` 持久化标记，避免反复覆盖用户设置
+
+## v0.3.1
+- 新增 `地点名` 实体（高德 AOI/POI，取值链 小区 → 街区 → 最近 POI(≤300 米) → 楼栋），`车辆地址` 去掉省级前缀从「xx 市」开始
+- 删除「地址精度」选项
 
 ## v0.3.0
-- 挡位枚举确认：`10=P`、`11=R`、`13=D`（其它值原样显示）
-- 新增「车辆地址精度」选项：完整地址 / 到区县 / 到城市，可控制 `车辆地址` 显示的长短
+- 挡位确认：`10=P`、`11=R`、`13=D`（其它值原样显示）
+- 新增「车辆地址精度」选项：完整地址 / 到区县 / 到城市
 - 文档与代码注释里的个人位置信息（省市区、小区、经纬度）全部改为占位符
 
 ## v0.2.9
@@ -16,43 +70,38 @@
 - 修复 `车内温度` 实体图标（`mdi:thermometer-car` 不是有效图标，改为 `mdi:thermometer-auto`）
 - `车辆坐标` 实体更名为 `车辆地址`，原坐标值作为 `latitude`/`longitude` 属性保留
 
+## v0.2.8
+- 增加「手动刷新」模式（按钮 + `exeed.refresh` 服务），并把文档改成「取数会唤醒车辆」——**该结论是错的**，v0.3.0 前已整体回退
+
 ## v0.2.7
 - 迁移：旧安装里 `disabled_by=INTEGRATION` 的实体（原 78 个高级字段）会自动重新启用一次；用户手动禁用的（`disabled_by=USER`）不受影响
 
 ## v0.2.6
 - 加入官方 App 图标：`brand/icon.png`、`brand/logo.png` 及深色变体（取自官方 APK 的启动图标）
 - 119 个实体全部默认启用（原 78 个高级字段默认禁用），方便逐项确认；不想看可在实体设置里禁用
-- 新增 `sensor.车辆坐标`：直接显示云端返回的经纬度（device_tracker 的 state 只显示在家/离家，这是 HA 的区域判定）
-- device_tracker 补充 `位置` 属性与定位精度
+- 新增 `车辆坐标` sensor：直接显示云端返回的经纬度（device_tracker 的 state 只显示在家/离家，这是 HA 的区域判定）
 
 ## v0.2.5
-- 修复「实体全部不可用 / 集成不再提供此实体」：`_attr_extra_state_attributes` 在 HA 2026.x 只有类型注解、无默认值，未赋值时访问抛 `AttributeError` 导致实体添加失败；改用自有属性字典 + `getattr` 兜底
-- 修复「车辆数据时间」实体：云端返回的是不带时区的本地时间，HA timestamp 实体要求带时区，现按 HA 配置时区补全
-- `available` / `native_value` 增加异常兜底，单个字段异常不再连累整批实体
-- device_tracker 改为 `CoordinatorEntity` 子类并返回 `SourceType.GPS`
+- **修复实体全部添加失败**：HA 2026.x 的 `Entity._attr_extra_state_attributes` 只有类型注解、没有类级默认值，访问即抛 `AttributeError`，导致实体不给注册
+- timestamp 实体补齐时区（按 `hass.config.time_zone`），否则前端显示异常
+- `TrackerEntity` 改为从规范模块导入
 
 ## v0.2.4
-- 仓库发布自动化：push tag 时自动生成 GitHub Release（HACS 据此显示版本号）
-- 新增 CHANGELOG
+- 增加 GitHub Actions：打 tag 自动创建 Release（HACS 读 Release 而不是 tag，之前版本号显示为 commit hash）
 
 ## v0.2.3
-- 诊断信息增强：新增 `coordinator`（`last_update_success` / `last_exception` / 刷新间隔 / token 到期时间）与 `entities`（总数、启用数、前 12 个状态）两段
-- 加载成功时输出 INFO 日志（字段数 + 已加载平台），便于排查「实体不出数」
-- 新增本次 tag 的自动 Release 流程
+- 诊断信息增强：附带 coordinator 状态、实体状态与原始字段；加载时打印字段数与平台
 
 ## v0.2.2
-- 修复：粘贴带 `Bearer ` 前缀的 token 会被拼成 `Bearer Bearer` 导致 401；现在自动归一化
-- 文档：说明 JWT 结构（`eyJ` 出现两次是头部+载荷，属正常）
+- **修复粘贴 token 失败**：自动去掉 `Bearer ` 前缀与首尾空白/引号（实测服务端只接受一次 Bearer，裸 token 会 401）
+- 文档补充 JWT 结构说明（`eyJ` 出现两次是 header + payload，正常）
 
 ## v0.2.1
-- `manifest.json` 指向真实仓库地址，补充 `issue_tracker`
-- README 增加 HACS / Actions / License 徽章
+- manifest 指向真实仓库、补 `issue_tracker`，README 加 HACS / Actions / License 徽章
 
 ## v0.2.0
-- 119 个车况字段全部暴露为实体：41 个默认启用，78 个高级字段默认禁用
-- 65535 等哨兵值识别为「未知」
-- 修复 timestamp 类实体误读 `systemDatetime` 的问题
+- 119 个云端字段全部做成实体（其中 78 个高级/内部字段默认禁用），离线测试覆盖全部字段与哨兵值 `65535`
 
 ## v0.1.0
-- 首个可用版本：eApp token + 直连 TSP 读取车况（只读）
-- 两套签名（eApp SHA-256 / TSP HMAC-SHA256）实现与离线测试
+- 首个公开版本：纯云端只读接入，两套签名（eApp 网关 SHA256、TSP 车况 HMAC-SHA256）复算通过，油量/电量/里程/门窗/胎压等基础实体
+- 许可证采用 PolyForm Noncommercial 1.0.0（禁止商用）

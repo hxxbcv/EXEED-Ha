@@ -39,17 +39,3 @@ class ExeedBinarySensor(ExeedEntity, BinarySensorEntity):
         之前没有实现它，导致所有 binary 实体在 HA 里一律显示「未知」。
         """
         return self.native_value == "on"
-
-    @property
-    def icon(self):
-        key = self._entity["key"]
-        if key == "doorLock":
-            return "mdi:lock" if self.native_value == "off" else "mdi:lock-open"
-        return {
-            "trunkDoor": "mdi:car-door",
-            "hood": "mdi:car",
-            "online": "mdi:cloud-check",
-            "chargingGun": "mdi:ev-plug-type2",
-            "airState": "mdi:air-conditioner",
-            "engineState": "mdi:engine",
-        }.get(key, "mdi:car-door")

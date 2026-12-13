@@ -147,7 +147,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 车速 | `speedCar` | sensor | km/h |
 | 电池状态 ⚠️ | `bmsState` | sensor | — |
 | 充电枪 ⚠️ | `chargingGun` | binary | 开/关 |
-| 充电口 | `chargingCoverState` | binary | 已插入 / 未插入 |
+| 充电口 | `chargingCoverState` | binary | 打开 / 关闭 |
 | 空调 | `airState` | binary | 开 / 关（云端 0=开 1=关） |
 | 发动机 ⚠️ | `engineState` | binary | 开/关 |
 | 在线 | `online` | binary | 开/关 |

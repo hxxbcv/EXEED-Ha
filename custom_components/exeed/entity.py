@@ -29,10 +29,30 @@ class ExeedEntity(CoordinatorEntity):
             self._attr_device_class = entity["device_class"]
         if entity.get("state_class"):
             self._attr_state_class = entity["state_class"]
+        # 图标来源（优先级从高到低）：
+        # 1. icon_on / icon_off 按状态切换（见下面的 icon property）；
+        # 2. mapping 里显式写的 icon（sensor 用）；
+        # 3. HA 的 device_class 内置图标（binary 全部走这条，图标随状态变化）。
+        # binary 实体即使写了 icon 也不用，否则会盖掉 device_class 的动态图标；
+        # battery 类的 sensor 同理，交给前端按电量画电池。
+        is_binary = entity.get("kind") == "binary"
+        if is_binary or entity.get("device_class") == "battery":
+            self._attr_icon = None
+        else:
+            self._attr_icon = entity.get("icon")
+        self._icon_on = entity.get("icon_on")
+        self._icon_off = entity.get("icon_off")
         # 不要依赖 HA 的 _attr_extra_state_attributes：2026.x 起它只有类型注解、
         # 没有类级默认值，未赋值时访问会抛 AttributeError（曾导致实体添加失败）。
         self._exeed_attrs: dict = {}
         self._attr_device_info = device
+
+    @property
+    def icon(self):
+        """状态相关的图标对（如充电口的插头/断开插头），否则回落到固定图标。"""
+        if self._icon_on or self._icon_off:
+            return self._icon_on if self.native_value == "on" else self._icon_off
+        return getattr(self, "_attr_icon", None)
 
     @property
     def _payload(self) -> dict:
