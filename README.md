@@ -9,6 +9,8 @@
 
 把星途（EXEED）车辆的电量、油量、续航、里程、胎压、门窗锁状态等**只读**数据接入 Home Assistant。
 
+> 所有实体都带语义匹配的图标（开关量用 HA 原生 `device_class` 动态图标，多值/文本实体用 MDI 图标）。
+
 > 本项目**只读**：不包含解锁、开空调、寻车、启动等任何写操作指令。
 
 ---
@@ -121,7 +123,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 左后胎压 | `leftRearTyrekPa` | sensor | kPa |
 | 右后胎压 | `rightRearTyrekPa` | sensor | kPa |
 | 充电状态 ⚠️ | `chargingFlag` | sensor | — |
-| 车锁 | `doorLock` | sensor | 上锁 / 解锁 |
+| 车锁 | `doorLock` | binary | 已锁定 / 未锁定 |
 | 左前门 | `frontLeftDoor` | binary | 开/关 |
 | 右前门 | `frontRightDoor` | binary | 开/关 |
 | 左后门 | `backLeftDoor` | binary | 开/关 |
@@ -145,8 +147,8 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 车速 | `speedCar` | sensor | km/h |
 | 电池状态 ⚠️ | `bmsState` | sensor | — |
 | 充电枪 ⚠️ | `chargingGun` | binary | 开/关 |
-| 充电口 | `chargingCoverState` | sensor | 关/开（1=打开 0=关闭） |
-| 空调 | `airState` | sensor | 开启 / 关闭 |
+| 充电口 | `chargingCoverState` | binary | 已插入 / 未插入 |
+| 空调 | `airState` | binary | 开 / 关（云端 0=开 1=关） |
 | 发动机 ⚠️ | `engineState` | binary | 开/关 |
 | 在线 | `online` | binary | 开/关 |
 | 防盗状态 ⚠️ | `carAntiTheftState` | sensor | — |
@@ -239,16 +241,16 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 实体 | 字段 | 类型 | 单位 |
 |---|---|---|---|
 | 右前胎压(bar) | `rFrontTyre` | sensor | bar |
-| 右前胎压告警标记 ⚠️ | `rFrontTyreCall` | sensor | — |
+| 右前胎压告警标记 | `rFrontTyreCall` | binary | 有问题 / 正常 |
 | 右前胎温 | `rFrontTyreTemp` | sensor | °C |
 | 右后胎压(bar) | `rRearTyre` | sensor | bar |
-| 右后胎压告警标记 ⚠️ | `rRearTyreCall` | sensor | — |
+| 右后胎压告警标记 | `rRearTyreCall` | binary | 有问题 / 正常 |
 | 右后胎温 | `rRearTyreTemp` | sensor | °C |
 | 左前胎压(bar) | `lFrontTyre` | sensor | bar |
-| 左前胎压告警标记 ⚠️ | `lFrontTyreCall` | sensor | — |
+| 左前胎压告警标记 | `lFrontTyreCall` | binary | 有问题 / 正常 |
 | 左前胎温 | `lFrontTyreTemp` | sensor | °C |
 | 左后胎压(bar) | `lRearTyre` | sensor | bar |
-| 左后胎压告警标记 ⚠️ | `lRearTyreCall` | sensor | — |
+| 左后胎压告警标记 | `lRearTyreCall` | binary | 有问题 / 正常 |
 | 左后胎温 | `lRearTyreTemp` | sensor | °C |
 
 #### 座椅、加热与车身内部状态（33）
@@ -277,7 +279,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 手套箱 ⚠️ | `gloveBoxState` | binary | — |
 | 指令执行时间 ⚠️ | `carExecuteTime` | sensor | — |
 | 方向盘加热 | `steerWheelHeatLevel` | sensor | 一档/二档/三档/关闭（1/2/3/4） |
-| 电量提醒标记 ⚠️ | `electricityCall` | sensor | — |
+| 电量提醒标记 | `electricityCall` | binary | 有问题 / 正常 |
 | 直流充电枪 ⚠️ | `chargingGunDc` | binary | — |
 | 空气净化 ⚠️ | `airPur` | sensor | — |
 | 车况类型标记 ⚠️ | `conditionTypeFlag` | sensor | — |
@@ -286,7 +288,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 | 车辆就绪状态 ⚠️ | `carReadyStatus` | sensor | — |
 | 车辆最后上报时间 | `time` | sensor | — |
 | 遮阳帘动作状态 ⚠️ | `sunshadeMoveState` | sensor | — |
-| 高压系统状态 | `hVoltageState` | sensor | 断开 / 接通 |
+| 高压系统状态 | `hVoltageState` | binary | 开 / 关 |
 
 #### 状态标记与时间（3）
 

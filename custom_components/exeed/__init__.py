@@ -14,6 +14,7 @@ from homeassistant.helpers.storage import Store
 from .api import ExeedApi
 from .const import CONF_EAPP_TOKEN, CONF_VIN, DOMAIN
 from .coordinator import ExeedCoordinator
+from .mapping import ENTITIES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_migrate_registry(hass, entry)
+    await _async_cleanup_orphans(hass, entry)
     _LOGGER.info(
         "星途 %s 已加载：车况字段 %d 个，实体平台 %s",
         vin[-6:],
@@ -139,3 +141,30 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def _async_cleanup_orphans(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """删除实体表里已经不存在于当前实体定义的孤儿实体（每次启动都自动做）。
+
+    覆盖两种情况：老版本留下的 entity_id（如 kind 从 sensor 改成 binary 后
+    残留的 ``binary_sensor.xxx``），以及被重命名/删除的实体。只处理本配置
+    条目、本集成、且 unique_id 前缀属于本条目的条目，不碰其它设备。
+    """
+    registry = er.async_get(hass)
+    valid = {f"{entry.entry_id}_{e['key']}" for e in ENTITIES}
+    valid |= {f"{entry.entry_id}___coord", f"{entry.entry_id}___place", f"{entry.entry_id}_location"}
+    removed = []
+    for reg in list(registry.entities.values()):
+        if reg.config_entry_id != entry.entry_id or reg.platform != DOMAIN:
+            continue
+        if reg.unique_id in valid:
+            continue
+        if not (
+            reg.unique_id.startswith(f"{entry.entry_id}_")
+            or reg.unique_id.startswith(f"{entry.entry_id}___")
+        ):
+            continue
+        removed.append(reg.entity_id)
+        registry.async_remove(reg.entity_id)
+    if removed:
+        _LOGGER.info("清理 %d 个孤儿实体：%s", len(removed), ", ".join(removed))

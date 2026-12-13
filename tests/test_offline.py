@@ -81,7 +81,7 @@ def test_mapping() -> None:
     check(got["odometer"][0] == 27738.0, "总里程 27738 km")
     check(got["leftFrontTyrekPa"][0] == 235, "左前胎压 235 kPa")
     check(got["inCarTemperature"][0] == 15.5, "车内温度 15.5°C")
-    check(got["doorLock"][0] == "上锁", "车锁 0=上锁")
+    check(got["doorLock"][0] == "on", "车锁 0=已锁定（binary on）")
     check(got["frontLeftDoor"][0] == "off", "左前门 = off")
     check(got["online"][0] == "off", "在线 = off")
     check(str(got["chargingFlag"][0]) == "3", "未证实字段保留原始值")
@@ -167,9 +167,24 @@ def test_address_and_gear():
     check(geocode.wgs84_to_gcj02(40.0, -74.0) == (40.0, -74.0), "境外不转换")
 
     charge_cover = next(e for e in mapping.ENTITIES if e["key"] == "chargingCoverState")
-    check(charge_cover["kind"] == "sensor", "充电口仍是原来的 sensor 实体")
-    check(mapping.to_state(charge_cover, {"chargingCoverState": "1"})[0] == "打开", "充电口 1=打开")
-    check(mapping.to_state(charge_cover, {"chargingCoverState": "0"})[0] == "关闭", "充电口 0=关闭")
+    check(charge_cover["kind"] == "binary" and charge_cover.get("device_class") == "plug",
+          "充电口是 binary + plug")
+    check(mapping.to_state(charge_cover, {"chargingCoverState": "1"})[0] == "on", "充电口 1=已插入")
+    check(mapping.to_state(charge_cover, {"chargingCoverState": "0"})[0] == "off", "充电口 0=未插入")
+
+    # v0.4.0：开关量改成 binary + device_class，其余实体补齐图标
+    by_key = {e["key"]: e for e in mapping.ENTITIES}
+    for key, dc in (("doorLock", "lock"), ("airState", "power"), ("hVoltageState", "power"),
+                    ("online", "connectivity"), ("engineState", "running"),
+                    ("trunkDoor", "opening"), ("chargingGun", "plug"), ("trunkLock", "lock"),
+                    ("fWinHeatingState", "heat"), ("electricityCall", "problem"),
+                    ("lFrontTyreCall", "problem")):
+        check(by_key[key]["kind"] == "binary" and by_key[key].get("device_class") == dc,
+              f"{key} 是 binary + {dc}")
+    check(mapping.to_state(by_key["airState"], {"airState": "0"})[0] == "on", "空调 0=开")
+    check(mapping.to_state(by_key["lFrontTyreCall"], {"lFrontTyreCall": "0"})[0] == "off",
+          "胎压告警 0=正常")
+    check(all(e.get("icon") or e.get("device_class") for e in mapping.ENTITIES), "每个实体都有图标来源")
 
     power = next(e for e in mapping.ENTITIES if e["key"] == "acPower")
     state, _ = mapping.to_state(power, {"acCurrent": "16", "acVoltage": "220"})
