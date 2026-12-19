@@ -12,11 +12,10 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import selector
 
-from .api import ExeedApi, normalize_token, ExeedError
+from .api import ExeedApi, ExeedApiError, ExeedAuthError, normalize_token, pick_vehicle
 from .const import (
     CONF_AMAP_KEY,
     CONF_EAPP_TOKEN,
-    CONF_MOBILE,
     CONF_UPDATE_INTERVAL,
     CONF_VIN,
     DEFAULT_UPDATE_INTERVAL,
@@ -51,21 +50,49 @@ class ExeedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if not vehicles:
                     errors["base"] = "no_vehicle"
                 else:
-                    vin = vehicles[0].get("vin") or vehicles[0].get("VIN")
-                    api.vin = vin
-                    if not api.sdk_token_valid():
-                        await api.async_refresh_sdk_token()
-                    await api.async_vehicle_details()
-                    await self.async_set_unique_id(vin)
-                    self._abort_if_unique_id_configured()
-                    return self.async_create_entry(
-                        title=f"星途 {vin[-6:]}",
-                        data={CONF_EAPP_TOKEN: token, CONF_VIN: vin,
-                              "sdk_token": api.sdk_token, "user_id": api.user_id},
-                    )
-            except ExeedError as err:
+                    entry = None
+                    if self.source == config_entries.SOURCE_REAUTH:
+                        # 兼容 HA 2024.6–2024.10：不用 2024.11 才提供的
+                        # reauth 快捷 API，改从 context 取原条目。
+                        entry_id = self.context.get("entry_id")
+                        entry = (
+                            self.hass.config_entries.async_get_entry(entry_id)
+                            if entry_id
+                            else None
+                        )
+                    expected_vin = entry.data.get(CONF_VIN) if entry else None
+                    vehicle = pick_vehicle(vehicles, expected_vin)
+                    if expected_vin and vehicle is None:
+                        errors["base"] = "wrong_vehicle"
+                    elif vehicle is None:
+                        vehicle = pick_vehicle(vehicles, None)
+                    if vehicle is not None:
+                        vin = vehicle.get("vin") or vehicle.get("VIN")
+                        api.vin = vin
+                        if not api.sdk_token_valid():
+                            await api.async_refresh_sdk_token()
+                        await api.async_vehicle_details()
+                        new_data = {
+                            CONF_EAPP_TOKEN: token, CONF_VIN: vin,
+                            "sdk_token": api.sdk_token, "user_id": api.user_id,
+                        }
+                        if entry is not None:
+                            # 重新认证：不能走 _abort_if_unique_id_configured（该 VIN
+                            # 已被原条目占用，会直接 abort「已配置」），而是更新原条目。
+                            return self.async_update_reload_and_abort(
+                                entry, data=new_data
+                            )
+                        await self.async_set_unique_id(vin)
+                        self._abort_if_unique_id_configured()
+                        return self.async_create_entry(
+                            title=f"星途 {vin[-6:]}", data=new_data
+                        )
+            except ExeedAuthError as err:
                 _LOGGER.warning("eApp token check failed: %s", err)
                 errors["base"] = "auth"
+            except ExeedApiError as err:
+                _LOGGER.warning("eApp API error: %s", err)
+                errors["base"] = "cannot_connect"
             except aiohttp.ClientError:
                 errors["base"] = "cannot_connect"
         return self.async_show_form(

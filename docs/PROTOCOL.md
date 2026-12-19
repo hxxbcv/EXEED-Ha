@@ -114,15 +114,15 @@ sign = base64.b64encode(hmac.new(TSP_SECRET.encode(), preimage.encode(), hashlib
 ## 4. Token 链路
 
 ```
-eApp token (JWT, 约 2 年)
+eApp token (JWT, 实测约 30 天)
   └─ POST /user/app/user/v1/sdk/refreshToken  body {}
-        → { sdk_token: NTSP JWT(约 12 天), sdk_refresh_token: (约 2 年), telephone, userId, ntspUserId }
+        → { sdk_token: NTSP JWT(约 12 天), sdk_refresh_token: (约 2 年，未实测), telephone, userId, ntspUserId }
               └─ sdk_token 用作车况请求的 access_token
 ```
 
 - `sdk_token` 过期前 1 小时自动刷新（集成内实现）
 - 每次刷新都必须在线，不需要手机
-- eApp token 每 6 小时调一次 `/user/app/user/v1/renewalToken` 保活
+- eApp token 每 6 小时调一次 `/user/app/user/v1/renewalToken` 保活（该调用是否能延长 token 有效期尚未验证）
 - eApp token 失效 → 集成触发 reauth，需要重新粘贴（因为短信登录入口尚未找到）
 
 ---

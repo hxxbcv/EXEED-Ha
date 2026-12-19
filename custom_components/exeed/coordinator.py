@@ -5,6 +5,8 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+import aiohttp
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -76,9 +78,15 @@ class ExeedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise ConfigEntryAuthFailed(str(err2)) from err2
             except ExeedError as err2:
                 raise UpdateFailed(str(err2)) from err2
+            except (aiohttp.ClientError, TimeoutError) as err2:
+                self.failures += 1
+                raise UpdateFailed(f"网络错误: {type(err2).__name__}: {err2}") from err2
         except ExeedError as err:
             self.failures += 1
             raise UpdateFailed(str(err)) from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            self.failures += 1
+            raise UpdateFailed(f"网络错误: {type(err).__name__}: {err}") from err
 
     async def _async_update_address(self, data: dict) -> None:
         """车辆坐标不变就不重复逆地理编码。"""

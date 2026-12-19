@@ -288,6 +288,319 @@ def test_icons() -> None:
           "关键 binary 的 device_class 正确")
 
 
+def test_api_errors() -> None:
+    print("[10] API 异常归一化（HTTP 错误 / 非 JSON）")
+    import asyncio
+    from api import ExeedApi, ExeedApiError
+
+    class _Resp:
+        def __init__(self, status, body=None, bad_json=False):
+            self.status = status
+            self._body = body
+            self._bad = bad_json
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def json(self, content_type=None):
+            if self._bad:
+                raise ValueError("not json")
+            return self._body
+
+    class _Sess:
+        def __init__(self, resp):
+            self._resp = resp
+
+        def post(self, *a, **k):
+            return self._resp
+
+    async def _call(coro):
+        try:
+            await coro
+            return None
+        except Exception as err:  # noqa: BLE001
+            return err
+
+    async def run():
+        err = await _call(ExeedApi(_Sess(_Resp(502)), vin="V", eapp_token="t").eapp_call("/x", {}))
+        check(isinstance(err, ExeedApiError), "eApp HTTP 502 -> ExeedApiError")
+        err = await _call(ExeedApi(_Sess(_Resp(200, bad_json=True)), vin="V", eapp_token="t").eapp_call("/x", {}))
+        check(isinstance(err, ExeedApiError), "eApp 返回非 JSON -> ExeedApiError")
+        api = ExeedApi(_Sess(_Resp(503)), vin="V", eapp_token="t", sdk_token="s", user_id="u")
+        err = await _call(api.async_fetch_status())
+        check(isinstance(err, ExeedApiError), "TSP HTTP 503 -> ExeedApiError")
+        api = ExeedApi(_Sess(_Resp(200, bad_json=True)), vin="V", eapp_token="t", sdk_token="s", user_id="u")
+        err = await _call(api.async_fetch_status())
+        check(isinstance(err, ExeedApiError), "TSP 返回非 JSON -> ExeedApiError")
+        api = ExeedApi(_Sess(_Resp(200, body={"errorCode": "0", "body": "{}"})), vin="V", eapp_token="t")
+        data = await api.eapp_call("/x", {})
+        check(isinstance(data, dict), "eApp 正常返回不再误报")
+
+    asyncio.run(run())
+
+
+
+_PKG: dict | None = None
+
+
+def _load_exeed_package() -> dict:
+    """Load integration modules as a package with minimal HA/aiohttp stubs."""
+    global _PKG
+    if _PKG is not None:
+        return _PKG
+    import importlib.util
+
+    if "aiohttp" not in sys.modules:
+        aio = types.ModuleType("aiohttp")
+
+        class ClientError(Exception):
+            pass
+
+        aio.ClientError = ClientError  # type: ignore[attr-defined]
+        sys.modules["aiohttp"] = aio
+
+    for name in (
+        "homeassistant.config_entries",
+        "homeassistant.exceptions",
+        "homeassistant.helpers.update_coordinator",
+        "homeassistant.helpers.entity_registry",
+    ):
+        sys.modules.setdefault(name, types.ModuleType(name))
+    sys.modules["homeassistant.config_entries"].ConfigEntry = object  # type: ignore[attr-defined]
+    sys.modules["homeassistant.exceptions"].ConfigEntryAuthFailed = type(  # type: ignore[attr-defined]
+        "ConfigEntryAuthFailed", (Exception,), {}
+    )
+    uc = sys.modules["homeassistant.helpers.update_coordinator"]
+
+    class UpdateFailed(Exception):
+        pass
+
+    class _Duc:
+        __class_getitem__ = classmethod(lambda cls, item: cls)
+
+        def __init__(self, hass, logger, name=None, update_interval=None,
+                     config_entry=None):
+            self.hass = hass
+            self.name = name
+            self.update_interval = update_interval
+            self.config_entry = config_entry
+            self.last_update_success = True
+            self.last_exception = None
+
+    uc.UpdateFailed = UpdateFailed  # type: ignore[attr-defined]
+    uc.DataUpdateCoordinator = _Duc  # type: ignore[attr-defined]
+    er = sys.modules["homeassistant.helpers.entity_registry"]
+    er.async_get = lambda hass: None  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers"].entity_registry = er  # type: ignore[attr-defined]
+
+    root = ROOT / "custom_components" / "exeed"
+    pkg = types.ModuleType("exeed_pkg")
+    pkg.__path__ = [str(root)]  # type: ignore[attr-defined]
+    sys.modules["exeed_pkg"] = pkg
+    mods: dict = {}
+
+    def load(name):
+        spec = importlib.util.spec_from_file_location(
+            f"exeed_pkg.{name}", root / f"{name}.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[f"exeed_pkg.{name}"] = mod
+        spec.loader.exec_module(mod)
+        mods[name] = mod
+        return mod
+
+    for name in ("const", "api", "auth", "geocode", "mapping", "diagnostics", "coordinator"):
+        load(name)
+    _PKG = mods
+    return mods
+
+
+def test_review_fixes() -> None:
+    print("[11] 审查修复回归（诊断脱敏 / 认证分类 / keepalive / coordinator / reauth 多车）")
+    import asyncio
+
+    mods = _load_exeed_package()
+    api_mod = mods["api"]
+    auth_mod = mods["auth"]
+    diag_mod = mods["diagnostics"]
+    coord_mod = mods["coordinator"]
+
+    class _Resp:
+        def __init__(self, status, body=None, bad_json=False):
+            self.status = status
+            self._body = body
+            self._bad = bad_json
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def json(self, content_type=None):
+            if self._bad:
+                raise ValueError("not json")
+            return self._body
+
+    class _Sess:
+        def __init__(self, resp):
+            self._resp = resp
+
+        def post(self, *a, **k):
+            return self._resp
+
+    async def _call(coro):
+        try:
+            await coro
+            return None
+        except Exception as err:  # noqa: BLE001
+            return err
+
+    async def run():
+        err = await _call(
+            api_mod.ExeedApi(_Sess(_Resp(401)), vin="V", eapp_token="t").eapp_call("/x", {})
+        )
+        check(isinstance(err, api_mod.ExeedAuthError), "eApp HTTP 401 -> ExeedAuthError")
+        err = await _call(
+            api_mod.ExeedApi(
+                _Sess(_Resp(403)), vin="V", eapp_token="t", sdk_token="s", user_id="u"
+            ).async_fetch_status()
+        )
+        check(isinstance(err, api_mod.ExeedAuthError), "TSP HTTP 403 -> ExeedAuthError")
+        err = await _call(
+            api_mod.ExeedApi(_Sess(_Resp(200, body=[1, 2])), vin="V", eapp_token="t")
+            .eapp_call("/x", {})
+        )
+        check(isinstance(err, api_mod.ExeedApiError), "eApp 非 dict 响应 -> ExeedApiError")
+        err = await _call(
+            api_mod.ExeedApi(
+                _Sess(_Resp(200, body={"resultCode": "200", "data": "not json"})),
+                vin="V", eapp_token="t", sdk_token="s", user_id="u",
+            ).async_fetch_status()
+        )
+        check(isinstance(err, api_mod.ExeedApiError), "TSP data 非法 JSON -> ExeedApiError")
+
+        class _BadApi:
+            async def eapp_call(self, *a, **k):
+                raise RuntimeError("boom")
+
+        check(await auth_mod.keepalive(_BadApi()) is False, "keepalive 吞掉异常并返回 False")
+
+        class _Api:
+            eapp_token = "x"
+
+            def __init__(self, exc):
+                self.exc = exc
+
+            def sdk_token_valid(self):
+                return True
+
+            async def async_fetch_status(self):
+                raise self.exc
+
+        class _Entry:
+            entry_id = "e1"
+            options: dict = {}
+
+        uc = sys.modules["homeassistant.helpers.update_coordinator"]
+        aio_err = sys.modules["aiohttp"].ClientError
+
+        coord = coord_mod.ExeedCoordinator(
+            types.SimpleNamespace(), _Entry(), _Api(aio_err("down"))
+        )
+        err = await _call(coord._async_update_data())
+        check(
+            isinstance(err, uc.UpdateFailed) and coord.failures == 1,
+            "coordinator ClientError -> UpdateFailed 且 failures+1",
+        )
+        coord = coord_mod.ExeedCoordinator(
+            types.SimpleNamespace(), _Entry(), _Api(TimeoutError("slow"))
+        )
+        err = await _call(coord._async_update_data())
+        check(
+            isinstance(err, uc.UpdateFailed) and coord.failures == 1,
+            "coordinator TimeoutError -> UpdateFailed 且 failures+1",
+        )
+
+        red = diag_mod._redact(
+            {"user_id": "u1", "userId": "u2", "amap_key": "k", "eapp_token": "t"}
+        )
+        check(
+            all(red[k] == "**redacted**" for k in ("user_id", "userId", "amap_key", "eapp_token")),
+            "diagnostics 脱敏覆盖 user_id / amap_key",
+        )
+
+        entry_id = "eid"
+
+        class _RegEnt:
+            def __init__(self, entity_id, suffix):
+                self.entity_id = entity_id
+                self.unique_id = entry_id + "_" + suffix
+                self.config_entry_id = entry_id
+                self.disabled_by = None
+
+        class _States:
+            def get(self, entity_id):
+                return types.SimpleNamespace(
+                    state="SECRETVALUE" if entity_id.endswith("v") else "42"
+                )
+
+        e_reg = sys.modules["homeassistant.helpers.entity_registry"]
+        e_reg.async_get = lambda hass: types.SimpleNamespace(
+            entities={
+                "sensor.v": _RegEnt("sensor.v", "vin"),
+                "sensor.lat": _RegEnt("sensor.lat", "lat"),
+                "sensor.e": _RegEnt("sensor.e", "electricitySurplus"),
+            }
+        )
+        fake_entry = types.SimpleNamespace(
+            entry_id=entry_id,
+            data={"vin": "V", "eapp_token": "T"},
+            options={"amap_key": "K"},
+        )
+        hass = types.SimpleNamespace(
+            data={diag_mod.DOMAIN: {entry_id: {"coordinator": None, "api": None}}},
+            states=_States(),
+        )
+        result = await diag_mod.async_get_config_entry_diagnostics(hass, fake_entry)
+        samples = {e["entity_id"]: e["state"] for e in result["entities"]["states_sample"]}
+        check(
+            samples.get("sensor.v") == "**redacted**"
+            and samples.get("sensor.lat") == "**redacted**",
+            "诊断样本隐藏 VIN/经纬度实体 state",
+        )
+        check(samples.get("sensor.e") == "42", "诊断样本保留普通实体 state")
+        check(
+            result["entry"]["vin"] == "**redacted**"
+            and result["options"]["amap_key"] == "**redacted**",
+            "诊断 entry/options 脱敏",
+        )
+
+    asyncio.run(run())
+
+    vehicles = [{"vin": "AAA"}, {"vin": "BBB"}]
+    check(api_mod.pick_vehicle(vehicles, "BBB") == {"vin": "BBB"}, "reauth 按 VIN 在多车列表中匹配")
+    check(api_mod.pick_vehicle(vehicles, "CCC") is None, "reauth 找不到 VIN 返回 None（wrong_vehicle）")
+    check(api_mod.pick_vehicle(vehicles, None) == {"vin": "AAA"}, "非 reauth 取第一辆")
+
+    cf = (ROOT / "custom_components" / "exeed" / "config_flow.py").read_text("utf-8")
+    check(
+        "_get_reauth_entry" not in cf
+        and "data_updates" not in cf
+        and "async_update_reload_and_abort" in cf
+        and "data=new_data" in cf,
+        "config_flow 兼容 HA 2024.6-2024.10（不用 2024.11 API）",
+    )
+    check(
+        "except ExeedAuthError" in cf and "except ExeedApiError" in cf,
+        "config_flow 认证错误与 API 错误分开提示",
+    )
+
+
+
 def main() -> int:
     test_signatures()
     test_mapping()
@@ -297,6 +610,8 @@ def main() -> int:
     test_orphan_cleanup()
     test_icons()
     test_invalid_zero()
+    test_api_errors()
+    test_review_fixes()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))

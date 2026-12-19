@@ -16,7 +16,8 @@
     "error": {
       "auth": "token 无效或已过期",
       "cannot_connect": "无法连接云端服务",
-      "no_vehicle": "该账号下没有已绑定车辆"
+      "no_vehicle": "该账号下没有已绑定车辆",
+      "wrong_vehicle": "该 token 对应的车辆与当前配置的车辆不一致"
     },
     "abort": {
       "already_configured": "该车辆已配置",

@@ -26,7 +26,6 @@ try:
         PATH_VEH_LIST,
         TSP_APPID,
         TSP_BASE,
-        TSP_BRAND,
         TSP_SECRET,
         TSP_VERSION,
     )
@@ -41,7 +40,6 @@ except ImportError:  # pragma: no cover
         PATH_VEH_LIST,
         TSP_APPID,
         TSP_BASE,
-        TSP_BRAND,
         TSP_SECRET,
         TSP_VERSION,
     )
@@ -166,9 +164,20 @@ class ExeedApi:
         async with self._session.post(
             EAPP_BASE + path, json=payload, headers=headers, timeout=30
         ) as resp:
-            data = await resp.json(content_type=None)
+            if resp.status in (401, 403):
+                raise ExeedAuthError(f"eApp HTTP {resp.status}")
+            if resp.status >= 400:
+                raise ExeedApiError(str(resp.status), f"eApp HTTP {resp.status}")
+            try:
+                data = await resp.json(content_type=None)
+            except ValueError as err:
+                raise ExeedApiError(
+                    "invalid", f"eApp 返回非 JSON (HTTP {resp.status})"
+                ) from err
+        if not isinstance(data, dict):
+            raise ExeedApiError("invalid", "eApp 返回格式异常")
         code = str(data.get("errorCode", data.get("code", "")))
-        if code and code not in ("200", "0", "0"):
+        if code and code not in ("200", "0"):
             if code in ("401", "999", "1001", "A00002"):
                 raise ExeedAuthError(f"eApp {code}: {data.get('errorMessage', '')}")
             raise ExeedApiError(code, str(data.get("errorMessage", "")))
@@ -224,7 +233,18 @@ class ExeedApi:
         async with self._session.post(
             TSP_BASE + PATH_TSP_STATUS, json=body, headers=headers, timeout=30
         ) as resp:
-            raw = await resp.json(content_type=None)
+            if resp.status in (401, 403):
+                raise ExeedAuthError(f"TSP HTTP {resp.status}")
+            if resp.status >= 400:
+                raise ExeedApiError(str(resp.status), f"TSP HTTP {resp.status}")
+            try:
+                raw = await resp.json(content_type=None)
+            except ValueError as err:
+                raise ExeedApiError(
+                    "invalid", f"TSP 返回非 JSON (HTTP {resp.status})"
+                ) from err
+        if not isinstance(raw, dict):
+            raise ExeedApiError("invalid", "TSP 返回格式异常")
         code = str(raw.get("resultCode", ""))
         if code in ("999", "1001"):
             raise ExeedAuthError(f"TSP {code}: {raw.get('resultMessage', '')}")
@@ -232,10 +252,29 @@ class ExeedApi:
             raise ExeedApiError(code, str(raw.get("resultMessage", "")))
         payload = _json_body(raw, key="data")
         if isinstance(payload, str):
-            payload = json.loads(payload)
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError as err:
+                raise ExeedApiError("invalid", "TSP 状态字段格式异常") from err
         if not isinstance(payload, dict):
             raise ExeedApiError("invalid", "unexpected status payload")
         return payload
+
+
+def pick_vehicle(
+    vehicles: list[dict[str, Any]], expected_vin: str | None
+) -> dict[str, Any] | None:
+    """Choose the vehicle for a (re)auth flow.
+
+    With ``expected_vin`` (re-auth), match by VIN in the whole list rather than
+    trusting the first entry, because vehicle order is not guaranteed.
+    """
+    if expected_vin:
+        for vehicle in vehicles:
+            if (vehicle.get("vin") or vehicle.get("VIN")) == expected_vin:
+                return vehicle
+        return None
+    return vehicles[0] if vehicles else None
 
 
 def _json_body(data: dict[str, Any], key: str = "body") -> Any:

@@ -2,6 +2,19 @@
 
 本文件从 v0.4.2 起补齐历史记录（此前只写到 v0.3.0，中间版本按 git 提交补写）。
 
+## v0.4.4
+- **修复诊断信息脱敏遗漏 `user_id`**：`REDACT_KEYS` 里写的是 `userId`，实际条目键是 `user_id`，且 `_redact()` 用 `k.lower()` 比对，导致 `user_id` 明文出现在诊断输出里。现统一小写，并补上 `user_id` / `userid`
+- **修复 token 过期后的重新认证（reauth）走不通**：reauth 流程之前复用首次配置步骤，成功后被 `_abort_if_unique_id_configured()` 判定「该车辆已配置」而中止，原条目凭据不会被替换。现在 reauth 走 `async_update_reload_and_abort` 更新原条目的 `eapp_token` / `sdk_token` / `user_id`；若新 token 对应的车辆与原条目不一致，提示新的错误 `wrong_vehicle`
+- **修复保活调用可能拖垮整轮轮询**：`auth.keepalive` 之前只捕获 `ExeedError`，网络异常会穿透 `_async_update_data` 导致取数成功后仍整轮失败；现在是 best effort，吞掉所有异常。同时注明 `renewalToken` 能否延长 eApp token 未经验证，并把文档里「eApp token 有效期约 2 年」更正为实测约 30 天
+- **API 层错误归一化**：`eapp_call` / `async_fetch_status` 检查 HTTP 状态码（>=400 抛 `ExeedApiError`），响应非 JSON 也包装成 `ExeedApiError`；coordinator 捕获 `aiohttp.ClientError` / `TimeoutError` 转 `UpdateFailed` 并计入 `failures`，不再在 HA 日志里打整段 traceback
+- **诊断信息补脱敏高德 `amap_key`**：`entry.options` 里的高德 Key 之前会明文出现在诊断输出里；同时对含 VIN / 经纬度 / 地址的实体不再输出 state 值（仅输出 `**redacted**`）
+- **HTTP 401/403 归类为认证错误**：`eapp_call` 与 `async_fetch_status` 遇 HTTP 401/403 抛 `ExeedAuthError`（触发 reauth 链路），其余 >=400 才是 `ExeedApiError`；TSP 状态字段 `data` 非法 JSON 也归一化为 `ExeedApiError`
+- **配置页错误提示分开**：认证失败显示「认证失败」，HTTP 5xx / 网络异常显示 `cannot_connect`；未用 import 清理
+- **重新认证兼容 HA 2024.6–2024.10**：改用 `self.context["entry_id"]` + `async_get_entry` 取原条目、`async_update_reload_and_abort(entry, data=new_data)`（不使用 2024.11 才有的 `_get_reauth_entry` / `data_updates`），`hacs.json` 最低版本保持 2024.6.0
+- **多车账号重新认证按 VIN 匹配**：不再只取 `vehicles[0]` 比对，改为在车辆列表中按原条目的 VIN 查找，避免列表顺序变化误报 `wrong_vehicle`
+- 离线测试新增 API 异常归一化（含 401/403 认证分类、非 JSON / 非 dict / 非法状态字段）断言，并补齐诊断脱敏、coordinator 网络错误、keepalive 吞异常、reauth VIN 匹配等断言
+- 实体配置保持 v0.4.3 不变（此前计划的「回退到 v0.3.9」已取消）
+
 ## v0.4.3
 - **图标改为按用户指定固定使用**（覆盖 `device_class` 动态图标）：充电口、四个车门、四个车窗、手套箱 `mdi:car-door`；发动机 `mdi:engine`；前备箱、前机舱盖 `mdi:car`；后备箱 `mdi:car-back`；空调 `mdi:air-conditioner`；充电枪（交流/直流）`mdi:ev-plug-ccs2`；高压系统状态 `mdi:flash`。v0.4.2 的「binary 一律用 device_class 图标」策略撤销，优先级恢复为显式 `icon` > `device_class`
 - 说明：MDI 里没有 `mdi:ev-plug-ccs` 这个图标（只有 `ev-plug-ccs1` / `ev-plug-ccs2` / `ev-plug-chademo` / `ev-plug-tesla` / `ev-plug-type1` / `ev-plug-type2`），充电枪取 `ev-plug-ccs2`

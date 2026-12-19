@@ -1,8 +1,8 @@
 """Token lifecycle helpers for 星途 EXEED.
 
 两条凭据：
-  eApp token  —— 账号级 JWT，有效期约 2 年；目前只能由 App 登录取得。
-  sdk_token   —— NTSP access_token，则由 eApp token 换取，短期有效，可自动续。
+  eApp token  —— 账号级 JWT，实测有效期约 30 天；目前只能由 App 登录取得。
+  sdk_token   —— NTSP access_token，由 eApp token 换取，约 12 天，可自动续。
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Any
 
-from .api import ExeedApi, ExeedError, jwt_exp
+from .api import ExeedApi, jwt_exp
 from .const import PATH_RENEWAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,10 +38,14 @@ def needs_warning(info: dict[str, Any]) -> bool:
 
 
 async def keepalive(api: ExeedApi) -> bool:
-    """Ask the gateway to touch the session (best effort, never raises)."""
+    """Ask the gateway to touch the session (best effort, never raises).
+
+    renewalToken 只返回 SUCCEED、不签发新 token，能否真正延长 eApp token
+    有效期未经验证；因此任何异常（含网络错误）都吞掉，绝不能拖垮轮询。
+    """
     try:
         await api.eapp_call(PATH_RENEWAL, {})
         return True
-    except ExeedError as err:
+    except Exception as err:  # noqa: BLE001 - best effort, must never break polling
         _LOGGER.debug("renewalToken failed: %s", err)
         return False

@@ -28,10 +28,14 @@ def token_exp(token: str | None) -> int | None:
     exp = claims.get("exp")
     return int(exp) if isinstance(exp, (int, float)) else None
 
+# 一律小写；_redact() 用 k.lower() 比对，键名大小写不影响命中。
 REDACT_KEYS = {
     "eapp_token", "sdk_token", "sdk_refresh_token", "access_token", "token",
-    "vin", "lat", "lon", "mobile", "phone", "telephone", "sign", "userId",
+    "vin", "lat", "lon", "mobile", "phone", "telephone", "sign",
+    "user_id", "userid", "amap_key", "amapkey",
 }
+# 含 VIN / 经纬度 / 地址的实体不暴露 state 值。
+SENSITIVE_ENTITY_KEYS = {"vin", "lat", "lon", "coord", "place", "location", "address"}
 # Fields that are safe to expose from the status payload.
 KEEP_FIELDS = {
     "electricitySurplus", "oilSurplus", "odometer", "chargingFlag", "doorLock",
@@ -91,11 +95,23 @@ async def async_get_config_entry_diagnostics(
         if item.config_entry_id != entry.entry_id:
             continue
         state = hass.states.get(item.entity_id)
+        suffix = (
+            item.unique_id[len(entry.entry_id):].lstrip("_")
+            if item.unique_id.startswith(entry.entry_id)
+            else item.unique_id
+        )
+        sensitive = suffix in SENSITIVE_ENTITY_KEYS or any(
+            suffix.endswith(f"_{k}") for k in SENSITIVE_ENTITY_KEYS
+        )
         ents.append(
             {
                 "entity_id": item.entity_id,
                 "disabled": item.disabled_by is not None,
-                "state": state.state if state else "<not in state machine>",
+                "state": (
+                    "**redacted**"
+                    if sensitive
+                    else (state.state if state else "<not in state machine>")
+                ),
             }
         )
     entities_info = {
