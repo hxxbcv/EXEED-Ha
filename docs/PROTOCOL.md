@@ -125,6 +125,7 @@ eApp token (JWT, 实测约 30 天)
 - eApp token 每 6 小时调一次 `/user/app/user/v1/renewalToken` 保活（该调用是否能延长 token 有效期尚未验证）
 - eApp token 失效 → 车况请求连续两次 `ExeedAuthError` 后集成抛 `ConfigEntryAuthFailed` 触发 reauth，需要重新粘贴（因为短信登录入口尚未找到）
 - 坐标系：车况里的 `lat/lon` 实测是 **GCJ-02**；高德逆地理编码直接用原始坐标，写入 HA 的坐标由 `payload_to_wgs84` 转成 **WGS-84**（与 HA zone/地图一致）
+- 逆地理编码：高德 Web 服务优先（key 级错误熔断 1 小时、缓存 7 天但降级来源 1 天），失败时 Nominatim（限速 1 次/秒）→ BigDataCloud；`(0,0)`/空/越界/非有限数视为未定位
 
 ---
 

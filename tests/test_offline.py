@@ -901,6 +901,206 @@ def _async_result(store, args, ret):
 
 
 
+def test_v046_fixes() -> None:
+    print("[13] v0.4.6 修复（坐标有效性 / 缓存 / 熔断 / token 回写 / 迁移重复启用）")
+    import asyncio
+
+    mods = _load_exeed_package()
+    coord_mod = mods["coordinator"]
+    mapping_mod = mods["mapping"]
+    geocode_mod = mods["geocode"]
+
+    # --- 坐标有效性：0,0 / inf / 越界一律视为未定位 ---
+    for bad in ((0, 0), ("0", "0"), ("0.0", "0.0"), ("inf", "116"), ("39", "nan"), ("95", "116"), (39, 200), (None, 116)):
+        check(not mapping_mod.valid_coords(*bad), f"valid_coords({bad}) 为假")
+    check(mapping_mod.valid_coords("39.9", "116.4"), "正常坐标 valid_coords 为真")
+
+    # payload_to_wgs84 不再给 inf 标 wgs84
+    infp = mapping_mod.payload_to_wgs84({"lat": "inf", "lon": "inf"})
+    check(infp.get("coords") != "wgs84", "inf 坐标不标记 wgs84")
+    infp2 = mapping_mod.payload_to_wgs84({"data": json.dumps({"lat": "inf", "lon": "inf"})})
+    check(infp2.get("coords") != "wgs84", "嵌套 inf 坐标不标记 wgs84")
+
+    # --- 码值 / 数值 / 负分钟 / reported 属性 ---
+    heat = next(e for e in mapping_mod.ENTITIES if e["key"] == "steerWheelHeatLevel")
+    check(mapping_mod.to_state(heat, {"steerWheelHeatLevel": " 2 "})[0] == "二档", "码值前后空格被 trim")
+    lock = next(e for e in mapping_mod.ENTITIES if e["key"] == "doorLock")
+    check(mapping_mod.to_state(lock, {"doorLock": " 1 "})[0] == "on", "binary 码值前后空格被 trim")
+    dur = next(e for e in mapping_mod.ENTITIES if e["key"] == "remainingCharge")
+    check(mapping_mod.to_state(dur, {"remainingCharge": "-5"})[0] is None, "负分钟返回 None")
+    loss = next(e for e in mapping_mod.ENTITIES if e["key"] == "avgEnergyLoss")
+    st, at = mapping_mod.to_state(loss, {"avgEnergyLoss": "120"})
+    check(st == 120 and at.get("reported") is True, "invalid_zero 正常值 reported=true")
+    st, at = mapping_mod.to_state(loss, {"avgEnergyLoss": "65535"})
+    check(st == 0 and at.get("reported") is False, "invalid_zero 哨兵 reported=false")
+
+    # --- 配置流 catch OSError ---
+    cf = (ROOT / "custom_components" / "exeed" / "config_flow.py").read_text("utf-8")
+    check("OSError" in cf and "cannot_connect" in cf, "配置流 catch OSError 归为 cannot_connect")
+
+    # --- __init__：默认禁用重新启用只在迁移标记未写时做一次 ---
+    init_src = (ROOT / "custom_components" / "exeed" / "__init__.py").read_text("utf-8")
+    check(
+        "MIGRATION_KEY not in migrated\n            and reg.disabled_by is er.RegistryEntryDisabler.INTEGRATION"
+        in init_src,
+        "INTEGRATION 重新启用受迁移标记保护（不再每次启动复活）",
+    )
+
+    # --- coordinator：无坐标清空地址 / 低质量坐标清空 ---
+    class _Entry:
+        entry_id = "e1"
+        options = {}
+
+    class _OkApi:
+        eapp_token = "x"
+
+        def __init__(self):
+            self.sdk_calls = 0
+            self.status_calls = 0
+            self.sdk_token = "s"
+            self.user_id = "u"
+            self.token_changed = False
+
+        def sdk_token_valid(self):
+            return True
+
+        async def async_refresh_sdk_token(self):
+            self.sdk_calls += 1
+            self.sdk_token = "s2"
+            self.token_changed = True
+
+        async def async_fetch_status(self):
+            self.status_calls += 1
+            return {"lat": "39.9", "lon": "116.4", "electricitySurplus": "50"}
+
+        async def eapp_call(self, *a, **k):
+            return {}
+
+    hass = types.SimpleNamespace()
+    coord = coord_mod.ExeedCoordinator(hass, _Entry(), _OkApi())
+    coord.address = "旧地址"
+    coord.place = "旧地点"
+    coord.geo_source = "amap"
+    asyncio.run(coord._async_update_address({"lat": "0", "lon": "0"}))
+    check(coord.address is None and coord.place is None, "0,0 坐标清空旧地址")
+    coord.address = "旧地址"
+    asyncio.run(coord._async_update_address({"lat": "", "lon": ""}))
+    check(coord.address is None, "空坐标清空旧地址")
+
+    # --- token 回写：刷新后写回 entry.data，且只在 token_changed 时做 ---
+    class _FakeEntry:
+        entry_id = "e1"
+        options = {}
+        minor_version = 1
+        data = {"sdk_token": "old", "user_id": "u0", "eapp_token": "t", "vin": "V"}
+
+    class _FakeApi(_OkApi):
+        def sdk_token_valid(self):
+            return False
+
+    class _FakeConfigEntries:
+        def __init__(self):
+            self.updated = []
+
+        def async_update_entry(self, entry, data=None, minor_version=None):
+            self.updated.append(data)
+            entry.data = dict(data)
+            if minor_version is not None:
+                entry.minor_version = minor_version
+
+    fake_ce = _FakeConfigEntries()
+    hass2 = types.SimpleNamespace(config_entries=fake_ce)
+    api2 = _FakeApi()
+    entry2 = _FakeEntry()
+    coord2 = coord_mod.ExeedCoordinator(hass2, entry2, api2)
+    orig_addr = coord2._async_update_address
+    coord2._async_update_address = lambda data: _async_none()
+    coord2._async_maybe_keepalive = lambda: _async_none()
+    asyncio.run(coord2._async_update_data())
+    check(
+        len(fake_ce.updated) == 1
+        and fake_ce.updated[0]["sdk_token"] == "s2"
+        and fake_ce.updated[0]["user_id"] == "u",
+        "token 刷新后回写 entry.data",
+    )
+    check(entry2.minor_version == 2, "回写显式带 minor_version=2")
+    # 再次轮询（token_changed 已清）不应重复写
+    api2.token_changed = False
+    asyncio.run(coord2._async_update_data())
+    check(len(fake_ce.updated) == 1, "token 未变时不重复回写")
+
+    # --- geocode：高德 key 失效熔断 + 降级缓存不阻挡高德恢复 ---
+    geo_calls = {"amap": 0, "nom": 0}
+
+    async def bad_amap(session, lat, lon, key):
+        geo_calls["amap"] += 1
+        return None
+
+    async def ok_nom(session, lat, lon):
+        geo_calls["nom"] += 1
+        return {"address": "示例省示例市示例区示例路1号", "place": None, "source": "nominatim"}
+
+    async def _get_session(hass_):
+        return object()
+
+    old_amap, old_nom = geocode_mod._amap, geocode_mod._nominatim
+    old_get = geocode_mod.async_get_clientsession
+    geocode_mod._amap, geocode_mod._nominatim = bad_amap, ok_nom
+    geocode_mod.async_get_clientsession = _get_session
+    geocode_mod._CACHE.clear()
+    geocode_mod._AMAP_COOLDOWN_KEY = None
+    try:
+        async def run_geo():
+            return await geocode_mod.async_reverse_geocode(
+                types.SimpleNamespace(), "39.9", "116.4", "key1"
+            )
+
+        r = asyncio.run(run_geo())
+        check(r and r["source"] == "nominatim", "高德失败时降级 Nominatim")
+        # 模拟高德 key 失效熔断：直接标记冷却再请求，不应再打高德
+        geocode_mod._CACHE.clear()
+        geocode_mod._mark_amap_cooldown("key1")
+        geo_calls["amap"] = 0
+        asyncio.run(run_geo())
+        check(geo_calls["amap"] == 0, "高德熔断冷却期内不再请求高德")
+        check(geocode_mod._amap_in_cooldown("key1"), "熔断状态可查询")
+        check(not geocode_mod._amap_in_cooldown("key2"), "熔断按 key 区分")
+        # 缓存结构带来源和时间
+        geocode_mod._CACHE.clear()
+        asyncio.run(run_geo())
+        ent = next(iter(geocode_mod._CACHE.values()))
+        check("ts" in ent and "source" in ent and "result" in ent, "缓存带来源与时间戳")
+        # 降级缓存超 1 天后不再阻挡（已配高德 key 时应重新尝试）
+        geocode_mod._AMAP_COOLDOWN_KEY = None
+        ent["ts"] -= 2 * 86400
+        geo_calls["amap"] = 0
+        asyncio.run(run_geo())
+        check(geo_calls["amap"] == 1, "降级缓存过期后重新尝试高德")
+    finally:
+        geocode_mod._amap, geocode_mod._nominatim = old_amap, old_nom
+        geocode_mod.async_get_clientsession = old_get
+        geocode_mod._CACHE.clear()
+        geocode_mod._AMAP_COOLDOWN_KEY = None
+
+    # --- Nominatim UA 带联系方式 ---
+    check(
+        "github.com/hxxbcv/EXEED-Ha" in geocode_mod._NOMINATIM_UA
+        and "0.3.1" not in geocode_mod._NOMINATIM_UA,
+        "Nominatim UA 更新并带联系方式",
+    )
+    check("_NOMINATIM_INTERVAL" in geocode_mod.__dict__, "Nominatim 限速常量存在")
+
+    # --- 实体层：payload 缓存按 coordinator.data 身份失效 ---
+    # （用轻量桩，避免依赖 HA 真实类）
+    ent_src = (ROOT / "custom_components" / "exeed" / "entity.py").read_text("utf-8")
+    check("_payload_cache" in ent_src and "cache[0] is data" in ent_src, "entity payload 按 data 身份缓存")
+    check("coordinator_ok" in ent_src, "entity 提供 coordinator_ok 避免 MRO 递归")
+
+    # --- 设备：0,0 不显示在地图上 ---
+    dt_src = (ROOT / "custom_components" / "exeed" / "device_tracker.py").read_text("utf-8")
+    check("valid_coords" in dt_src, "device_tracker 使用 valid_coords 过滤 0,0/inf")
+
+
 def main() -> int:
     test_signatures()
     test_mapping()
@@ -913,6 +1113,7 @@ def main() -> int:
     test_api_errors()
     test_review_fixes()
     test_v045_fixes()
+    test_v046_fixes()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))

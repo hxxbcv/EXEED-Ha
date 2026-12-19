@@ -10,7 +10,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .entity import ExeedEntity
-from .mapping import ENTITIES
+from .mapping import ENTITIES, valid_coords
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,7 +45,10 @@ class ExeedSensor(ExeedEntity, SensorEntity):
             return self._parse_timestamp()
         try:
             return super().native_value
-        except Exception:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "exeed: 解析 %s 失败: %s", self._entity.get("key"), type(err).__name__
+            )
             return None
 
     def _parse_timestamp(self):
@@ -90,16 +93,18 @@ class ExeedCoordinateSensor(ExeedEntity, SensorEntity):
         payload = self._payload or {}
         lat = payload.get("lat")
         lon = payload.get("lon")
-        if lat in (None, "") or lon in (None, ""):
+        if not valid_coords(lat, lon):
             return None
         return f"{lat}, {lon}"
 
     @property
     def extra_state_attributes(self):
         payload = self._payload or {}
+        lat, lon = payload.get("lat"), payload.get("lon")
+        valid = valid_coords(lat, lon)
         return {
-            "latitude": payload.get("lat"),
-            "longitude": payload.get("lon"),
+            "latitude": lat if valid else None,
+            "longitude": lon if valid else None,
             "place": self.coordinator.place,
             "geocoded": bool(self.coordinator.address),
             "source": self.coordinator.geo_source,
@@ -107,7 +112,7 @@ class ExeedCoordinateSensor(ExeedEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.native_value is not None
+        return self.coordinator_ok and self.native_value is not None
 
 
 class ExeedPlaceSensor(ExeedEntity, SensorEntity):
@@ -137,16 +142,18 @@ class ExeedPlaceSensor(ExeedEntity, SensorEntity):
         payload = self._payload or {}
         lat = payload.get("lat")
         lon = payload.get("lon")
-        if lat in (None, "") or lon in (None, ""):
+        if not valid_coords(lat, lon):
             return None
         return f"{lat}, {lon}"
 
     @property
     def extra_state_attributes(self):
         payload = self._payload or {}
+        lat, lon = payload.get("lat"), payload.get("lon")
+        valid = valid_coords(lat, lon)
         return {
-            "latitude": payload.get("lat"),
-            "longitude": payload.get("lon"),
+            "latitude": lat if valid else None,
+            "longitude": lon if valid else None,
             "address": self.coordinator.address,
             "is_place": bool(self.coordinator.place),
             "source": self.coordinator.geo_source,
@@ -154,4 +161,4 @@ class ExeedPlaceSensor(ExeedEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.native_value is not None
+        return self.coordinator_ok and self.native_value is not None

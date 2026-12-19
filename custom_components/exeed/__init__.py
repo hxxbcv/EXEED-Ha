@@ -81,11 +81,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def _async_migrate_registry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """一次性迁移实体注册表。
 
-    - v0.2.6：把早期版本「集成默认禁用」的实体重新启用（幂等，每次启动都做）；
+    - v0.2.6：早期版本把全部实体默认禁用过，需要逐个重新启用；
     - v0.3.2：把与 VCU 通道重复的「旧口径」续航实体默认禁用。
 
     只动 disabled_by==INTEGRATION 的条目，用户手动禁用的（disabled_by==USER）不碰。
-    迁移标记存在 .storage 里，避免用户手动改回后被反复覆盖。
+    迁移标记存在 .storage 里，避免用户手动改回后被反复覆盖：
+    重新启用只在 MIGRATION_KEY 尚未记录时做一次，之后新增的默认禁用实体
+    不会被每次启动复活。
     """
     registry = er.async_get(hass)
     store = Store(hass, 1, _STORE_KEY)
@@ -120,7 +122,10 @@ async def _async_migrate_registry(hass: HomeAssistant, entry: ConfigEntry) -> No
                     reg.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION
                 )
                 changed += 1
-        elif reg.disabled_by is er.RegistryEntryDisabler.INTEGRATION:
+        elif (
+            MIGRATION_KEY not in migrated
+            and reg.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+        ):
             registry.async_update_entity(reg.entity_id, disabled_by=None)
             changed += 1
 

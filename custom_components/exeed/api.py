@@ -129,6 +129,7 @@ class ExeedApi:
         self.eapp_token = normalize_token(eapp_token)
         self.sdk_token = sdk_token
         self.user_id = user_id
+        self.token_changed = False
 
     # ----------------------------- eApp gateway ---------------------------- #
     async def eapp_call(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -202,6 +203,9 @@ class ExeedApi:
             raise ExeedApiError("invalid", "sdk/refreshToken returned no body")
         self.sdk_token = body.get("sdk_token") or self.sdk_token
         self.user_id = str(body.get("userId") or self.user_id or "")
+        # 标记有新的 sdk_token / user_id，交给 coordinator 回写 entry.data，
+        # 否则每次 HA 重启都拿旧 token 重新换一遍（浪费 eApp 调用）。
+        self.token_changed = True
         return body
 
     def sdk_token_valid(self, margin: int = 3600) -> bool:

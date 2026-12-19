@@ -98,9 +98,10 @@ class ExeedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except ExeedApiError as err:
                 _LOGGER.warning("eApp API error: %s", err)
                 errors["base"] = "cannot_connect"
-            except (aiohttp.ClientError, TimeoutError):
+            except (aiohttp.ClientError, TimeoutError, OSError):
                 # aiohttp 的 timeout= 到期抛的是 asyncio.TimeoutError（3.11+ 即 TimeoutError），
-                # 不是 ClientError 子类，必须单独接住，否则配置流直接崩成 Unknown error。
+                # 不是 ClientError 子类；DNS/连接失败可能是 OSError（含 ssl.SSLError），
+                # 都要兜住，否则配置流直接崩成 Unknown error。
                 errors["base"] = "cannot_connect"
         return self.async_show_form(
             step_id="token",

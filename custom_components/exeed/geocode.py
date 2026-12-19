@@ -14,9 +14,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
+import time
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -30,11 +32,32 @@ except ImportError:  # pragma: no cover
 _LOGGER = logging.getLogger(__name__)
 
 TIMEOUT = 8
+# Nominatim 公共实例要求至少 1 秒一个请求，且 UA 里要带联系方式。
+_NOMINATIM_INTERVAL = 1.0
+_NOMINATIM_UA = "exeed-ha/0.4.6 (Home Assistant integration; https://github.com/hxxbcv/EXEED-Ha)"
+# 高德 key 失效（无权限/配额耗尽）后冷却多久再试。
+_AMAP_COOLDOWN = 3600.0
+# 缓存有效期：过期后即使坐标不变也重新逆地理（POI 会变）。
+_CACHE_TTL = 7 * 86400
+# 高德返回的错误信息里这些属于「key 本身不可用」，冷却期内不再请求。
+_AMAP_FATAL_INFOS = (
+    "INVALID_USER_KEY",
+    "USERKEY_PLAT_NOMATCH",
+    "DAILY_QUERY_OVER_LIMIT",
+    "OVER_DAILY_LIMIT",
+    "USER_DAILY_QUERY_OVER_LIMIT",
+    "NOELIGIBLE_DAILY_QUERY",
+    "ACCOUNT_NOT_ACTIVATED",
+    "INSUFFICIENT_PRIVILEGES",
+)
 _PI = math.pi
 _GCJ_A = 6378245.0
 _GCJ_EE = 0.00669342162296594323
+# 缓存值: {"result": ..., "ts": epoch, "source": "amap"|"nominatim"|"bigdatacloud"}
 _CACHE: dict[tuple, dict[str, Any]] = {}
 _CACHE_MAX = 256
+_AMAP_COOLDOWN_KEY: tuple[str, float] | None = None
+_NOMINATIM_NEXT_TS = 0.0
 
 
 def _out_of_china(lat: float, lon: float) -> bool:
@@ -163,9 +186,20 @@ async def _amap(session, lat: float, lon: float, key: str) -> dict[str, Any] | N
         "output": "json",
     }
     async with session.get(url, params=params, timeout=TIMEOUT) as resp:
+        if resp.status in (401, 403, 429):
+            # 网关层限流/鉴权失败：直接进入冷却，别每轮都再敲一次高德。
+            _LOGGER.debug("amap regeo HTTP %s", resp.status)
+            _mark_amap_cooldown(key)
+            return None
+        if resp.status >= 400:
+            _LOGGER.debug("amap regeo HTTP %s", resp.status)
+            return None
         payload: dict[str, Any] = await resp.json(content_type=None)
     if str(payload.get("status")) != "1":
-        _LOGGER.debug("amap regeo failed: %s", payload.get("info"))
+        info = str(payload.get("info") or "").strip().upper()
+        _LOGGER.debug("amap regeo failed: %s", info)
+        if any(tag in info for tag in _AMAP_FATAL_INFOS):
+            _mark_amap_cooldown(key)
         return None
     regeo = payload.get("regeocode")
     if not isinstance(regeo, dict):
@@ -178,6 +212,12 @@ async def _amap(session, lat: float, lon: float, key: str) -> dict[str, Any] | N
 
 
 async def _nominatim(session, lat: float, lon: float) -> dict[str, Any] | None:
+    global _NOMINATIM_NEXT_TS
+    now = time.monotonic()
+    wait = _NOMINATIM_NEXT_TS - now
+    if wait > 0:
+        await asyncio.sleep(min(wait, _NOMINATIM_INTERVAL))
+    _NOMINATIM_NEXT_TS = time.monotonic() + _NOMINATIM_INTERVAL
     url = "https://nominatim.openstreetmap.org/reverse"
     params = {
         "format": "jsonv2",
@@ -187,7 +227,7 @@ async def _nominatim(session, lat: float, lon: float) -> dict[str, Any] | None:
         "addressdetails": "1",
         "accept-language": "zh-CN",
     }
-    headers = {"User-Agent": "exeed-ha/0.3.1 (Home Assistant integration)"}
+    headers = {"User-Agent": _NOMINATIM_UA}
     async with session.get(url, params=params, headers=headers, timeout=TIMEOUT) as resp:
         payload = await resp.json(content_type=None)
     if not isinstance(payload, dict) or payload.get("error"):
@@ -242,10 +282,38 @@ def _key_digest(amap_key: str | None) -> str:
     return hashlib.sha256(amap_key.encode("utf-8")).hexdigest()[:12]
 
 
-def _cache_put(key: tuple, value: dict[str, Any]) -> None:
+def _cache_put(key: tuple, value: dict[str, Any], source: str) -> None:
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.clear()
-    _CACHE[key] = value
+    _CACHE[key] = {"result": value, "ts": time.time(), "source": source}
+
+
+def _cache_get(key: tuple, source: str) -> dict[str, Any] | None:
+    """取缓存。降级来源（非高德）的结果若已配高德 key，过期就重新尝试高德。"""
+    hit = _CACHE.get(key)
+    if not hit:
+        return None
+    age = time.time() - hit["ts"]
+    cached_source = hit.get("source") or ""
+    if source == "amap" and cached_source != "amap" and age > 86400:
+        return None
+    if age > _CACHE_TTL:
+        return None
+    return hit["result"]
+
+
+def _mark_amap_cooldown(key: str) -> None:
+    global _AMAP_COOLDOWN_KEY
+    _AMAP_COOLDOWN_KEY = (key, time.monotonic())
+
+
+def _amap_in_cooldown(key: str) -> bool:
+    if not _AMAP_COOLDOWN_KEY:
+        return False
+    k, ts = _AMAP_COOLDOWN_KEY
+    if k != key:
+        return False
+    return time.monotonic() - ts < _AMAP_COOLDOWN
 
 
 async def async_reverse_geocode(
@@ -266,31 +334,33 @@ async def async_reverse_geocode(
 
     # 键里用 key 的摘要，避免换 key 后命中旧 key 的结果；结果缓存有上限。
     cache_key = (round(lat_f, 5), round(lon_f, 5), _key_digest(amap_key))
-    if cache_key in _CACHE:
-        return _CACHE[cache_key]
+    cached = _cache_get(cache_key, "amap" if amap_key else "")
+    if cached is not None:
+        return cached
 
     session = async_get_clientsession(hass)
     lookups = []
-    if amap_key:
-        lookups.append(_amap(session, lat_f, lon_f, amap_key))
-    lookups.append(_nominatim(session, lat_f, lon_f))
+    if amap_key and not _amap_in_cooldown(amap_key):
+        lookups.append(("amap", _amap(session, lat_f, lon_f, amap_key)))
+    lookups.append(("nominatim", _nominatim(session, lat_f, lon_f)))
 
-    for coro in lookups:
+    for name, coro in lookups:
         try:
             result = await coro
         except Exception as err:  # noqa: BLE001 - 地理编码失败不影响主流程
-            _LOGGER.debug("reverse geocode error: %s", err)
+            _LOGGER.debug("reverse geocode error: %s", type(err).__name__)
             continue
-        if result and result.get("address"):
-            _cache_put(cache_key, result)
-            return result
+        if not result or not result.get("address"):
+            continue
+        _cache_put(cache_key, result, name)
+        return result
 
     try:
         result = await _bigdatacloud(session, lat_f, lon_f)
     except Exception as err:  # noqa: BLE001
-        _LOGGER.debug("bigdatacloud error: %s", err)
+        _LOGGER.debug("bigdatacloud error: %s", type(err).__name__)
         result = None
     if result:
-        _cache_put(cache_key, result)
+        _cache_put(cache_key, result, "bigdatacloud")
         return result
     return None

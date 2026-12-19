@@ -1,11 +1,16 @@
 """Shared entity base for 星途 EXEED."""
 from __future__ import annotations
 
+import json
+import logging
+
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTR_CONFIRMED, ATTR_RAW_VALUE, DOMAIN
 from .mapping import to_state
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ExeedEntity(CoordinatorEntity):
@@ -18,8 +23,9 @@ class ExeedEntity(CoordinatorEntity):
         self._entry = entry
         self._entity = entity
         self._attr_unique_id = f"{entry.entry_id}_{entity['key']}"
-        # 第四批高级字段默认禁用：装了不刷屏，需要时在实体设置里手动启用
-        self._attr_entity_registry_enabled_default = not entity.get("disabled", False)  # 现已全部默认启用
+        # 默认启用；mapping 里 disabled=True 的（旧口径续航等）默认禁用，
+        # 需要时在实体设置里手动启用。
+        self._attr_entity_registry_enabled_default = not entity.get("disabled", False)
         self._attr_name = entity["name"]
         if not entity.get("confirmed", True):
             self._attr_name = entity["name"] + " (待确认)"
@@ -30,45 +36,61 @@ class ExeedEntity(CoordinatorEntity):
         if entity.get("state_class"):
             self._attr_state_class = entity["state_class"]
         # 图标来源（优先级从高到低）：
-        # 1. icon_on / icon_off 按状态切换（见下面的 icon property）；
-        # 2. mapping 里显式写的 icon；
-        # 3. HA 的 device_class 内置图标（车锁、胎压告警等仍走这条，随状态变化）。
+        # 1. mapping 里显式写的 icon；
+        # 2. HA 的 device_class 内置图标（车锁、胎压告警等，随状态变化）。
         # battery 类 sensor 例外：不写死图标，交给前端按电量画电池。
         if entity.get("device_class") == "battery":
             self._attr_icon = None
         else:
             self._attr_icon = entity.get("icon")
-        self._icon_on = entity.get("icon_on")
-        self._icon_off = entity.get("icon_off")
         # 不要依赖 HA 的 _attr_extra_state_attributes：2026.x 起它只有类型注解、
         # 没有类级默认值，未赋值时访问会抛 AttributeError（曾导致实体添加失败）。
         self._exeed_attrs: dict = {}
+        self._payload_cache: tuple | None = None
         self._attr_device_info = device
 
     @property
-    def icon(self):
-        """状态相关的图标对（如充电口的插头/断开插头），否则回落到固定图标。"""
-        if self._icon_on or self._icon_off:
-            return self._icon_on if self.native_value == "on" else self._icon_off
-        return getattr(self, "_attr_icon", None)
+    def _payload(self) -> dict:
+        """解析后的车况 payload，按 coordinator.data 的对象身份缓存。
+
+        HA 写每个实体的 state 时会依次读 state / available / attributes，
+        每轮 100+ 个实体如果每次都 json.loads 会解析几百次；按 id(data) 缓存后
+        coordinator 每轮产出新 dict 时自然失效。
+        """
+        data = self.coordinator.data
+        cache = getattr(self, "_payload_cache", None)
+        if cache is not None and cache[0] is data:
+            return cache[1]
+        if isinstance(data, dict) and isinstance(data.get("data"), str):
+            try:
+                parsed = json.loads(data["data"])
+                if not isinstance(parsed, dict):
+                    parsed = {}
+            except ValueError:
+                parsed = {}
+        else:
+            parsed = data if isinstance(data, dict) else {}
+        self._payload_cache = (data, parsed)
+        return parsed
 
     @property
-    def _payload(self) -> dict:
-        data = self.coordinator.data or {}
-        if isinstance(data, dict) and isinstance(data.get("data"), str):
-            import json
+    def coordinator_ok(self) -> bool:
+        """协调器级可用性（不含实体自身的 native_value 判定）。
 
-            try:
-                return json.loads(data["data"])
-            except ValueError:
-                return {}
-        return data if isinstance(data, dict) else {}
+        子类重写 native_value 时若想判断「协调器正常且我这次有值」，
+        用 ``self.coordinator_ok and self.native_value is not None``，避免
+        ``super().available`` 经由 MRO 绕回自身的 native_value。
+        """
+        return bool(getattr(self.coordinator, "last_update_success", False))
 
     @property
     def available(self) -> bool:
         try:
-            return super().available and self.native_value is not None
-        except Exception:  # noqa: BLE001 - 单个实体解析失败不应影响整体
+            return self.coordinator_ok and self.native_value is not None
+        except Exception as err:  # noqa: BLE001 - 单个实体解析失败不应影响整体
+            _LOGGER.debug(
+                "exeed: 解析实体 %s 失败: %s", self._entity.get("key"), type(err).__name__
+            )
             return False
 
     @property

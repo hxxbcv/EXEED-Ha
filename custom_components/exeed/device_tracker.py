@@ -1,6 +1,8 @@
 """Device tracker for 星途 EXEED (coordinates only, read-only)."""
 from __future__ import annotations
 
+import json
+
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -9,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .mapping import valid_coords
 
 
 async def async_setup_entry(
@@ -32,30 +35,38 @@ class ExeedTracker(CoordinatorEntity, TrackerEntity):
 
     @property
     def _payload(self) -> dict:
-        import json
-
-        data = self.coordinator.data or {}
-        raw = data.get("data")
-        if isinstance(raw, str):
+        """解析后的车况 payload，按 coordinator.data 对象身份缓存。"""
+        data = self.coordinator.data
+        cache = getattr(self, "_payload_cache", None)
+        if cache is not None and cache[0] is data:
+            return cache[1]
+        if isinstance(data, dict) and isinstance(data.get("data"), str):
             try:
-                return json.loads(raw)
+                parsed = json.loads(data["data"])
+                if not isinstance(parsed, dict):
+                    parsed = {}
             except ValueError:
-                return {}
-        return data
+                parsed = {}
+        else:
+            parsed = data if isinstance(data, dict) else {}
+        self._payload_cache = (data, parsed)
+        return parsed
 
     @property
     def latitude(self):
-        try:
-            return float(self._payload.get("lat"))
-        except (TypeError, ValueError):
+        lat = self._payload.get("lat")
+        lon = self._payload.get("lon")
+        if not valid_coords(lat, lon):
             return None
+        return float(lat)
 
     @property
     def longitude(self):
-        try:
-            return float(self._payload.get("lon"))
-        except (TypeError, ValueError):
+        lat = self._payload.get("lat")
+        lon = self._payload.get("lon")
+        if not valid_coords(lat, lon):
             return None
+        return float(lon)
 
     @property
     def source_type(self):

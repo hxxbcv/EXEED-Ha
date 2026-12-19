@@ -2,6 +2,18 @@
 
 本文件从 v0.4.2 起补齐历史记录（此前只写到 v0.3.0，中间版本按 git 提交补写）。
 
+## v0.4.6
+- **修复 `sdk_token` 刷新后不回写**：`api.py` 刷新成功置 `token_changed`，coordinator 每轮成功后把新的 `sdk_token`/`user_id` 写回 `entry.data`（不触发 reload）。此前只存内存，HA 重启后又拿旧 token 白调一次 `sdk/refreshToken`
+- **修复坐标异常值**：`payload_to_wgs84` 遇到 `inf`/`nan` 不再标记 `coords="wgs84"`；`mapping.valid_coords()` 统一把 `(0,0)`、空值、越界、非有限数视为未定位
+- **device_tracker 与地址实体不再落在 (0,0)**：`latitude`/`longitude` 对无效坐标返回 None，`车辆地址`/`地点名` 回退坐标同样过滤；`coordinator._async_update_address` 在坐标缺失/无效时清空旧地址与地点名，并重置 `_address_key`
+- **geocode 熔断与缓存**：高德返回 `INVALID_USER_KEY`/`DAILY_QUERY_OVER_LIMIT` 等 key 级错误后冷却 3600 秒（`_amap_in_cooldown`）；缓存值带 `source`/`ts`，降级来源（Nominatim/BigDataCloud）的缓存超过 1 天后即使已配高德 key 也会重新尝试高德；缓存 TTL 7 天；Nominatim 请求至少间隔 1 秒、UA 更新为 `exeed-ha/0.4.6 (+仓库链接)`
+- **`entity.py` / `device_tracker.py` 性能与图标清理**：解析后的 payload 按 `coordinator.data` 对象身份缓存（坐标不变时复用），避免每轮对 100+ 实体反复 `json.loads`；移除从未使用的 `icon_on`/`icon_off` 动态图标逻辑；新增 `coordinator_ok` 供子类安全判断协调器状态，避免 `super().available` 经 MRO 绕回自身
+- **`config_flow`**：网络异常 catch 增加 `OSError`（含 `ssl.SSLError`），归为 `cannot_connect`
+- **`车辆地址`/`地点名` 属性**：`latitude`/`longitude` 属性同样经过 `valid_coords`，无效坐标输出 null；`coordinator._persist_tokens` 失败日志提升为 warning 并显式带 `minor_version=2`
+- **`__init__.py`**：`disabled_by==INTEGRATION` 的实体重新启用也受 `MIGRATION_KEY` 保护（只在首次迁移执行），今后新增的默认禁用实体不会被每次启动复活
+- **mapping 小修**：码值匹配前 `strip()` 前后空格；`duration` 负分钟返回 None；`invalid_zero` 实体正常值时也输出 `reported=true`
+- 离线测试新增 `test_v046_fixes`（valid_coords、inf 坐标、trim、负分钟、reported、OSError、迁移标记、地址清空、token 回写、高德熔断、降级缓存、Nominatim UA）
+
 ## v0.4.5
 - **修复坐标系二次转换**：`geocode` 的 `_amap_with_coord_guess` 曾在首次请求拿不到 POI/社区名时，把原始坐标当成 WGS-84 再做 `wgs84_to_gcj02` 重试一次（云端原始坐标实测本来就是 GCJ-02，相当于再偏约 500 米）。现删除该重试，逆地理编码一律用原始 GCJ-02 坐标请求高德；README/PROTOCOL 同步说明「云端 GCJ-02 → 高德直接用；写入 HA 的坐标才转 WGS-84」
 - **`config_flow` 改用 `async_update_reload_and_abort(entry, data_updates=new_data)`**（HA 2024.11+ 合并语义，2026.12.0 实测可用），不再用整体替换的 `data=`；`hacs.json` 最低 HA 版本同步提升到 **2024.11.0**（README 同步）；配置表单 catch `(aiohttp.ClientError, TimeoutError)`，超时不再让流程抛「Unknown error」；reauth 时找不到原配置条目直接 `abort(reason="reauth_failed")`，不再落回「新建条目」

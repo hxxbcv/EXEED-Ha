@@ -301,6 +301,24 @@ def _is_sentinel(raw) -> bool:
         return False
 
 
+def valid_coords(lat, lon) -> bool:
+    """经纬度是否为可用坐标：非空、有限、在范围内，且不是 (0,0)。
+
+    云端「未定位」时会给空值或 0,0（几内亚湾），不能拿来当车辆位置。
+    """
+    if lat in (None, "") or lon in (None, ""):
+        return False
+    try:
+        lat_f, lon_f = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(lat_f) and math.isfinite(lon_f)):
+        return False
+    if not (-90 <= lat_f <= 90 and -180 <= lon_f <= 180):
+        return False
+    return not (lat_f == 0 and lon_f == 0)
+
+
 def _code_key(raw) -> str:
     """码值统一成字符串：JSON 数值 2 / 2.0 都视作 "2"，字符串原样返回。"""
     if isinstance(raw, bool):
@@ -309,7 +327,7 @@ def _code_key(raw) -> str:
         return str(raw)
     if isinstance(raw, float):
         return str(int(raw)) if math.isfinite(raw) and raw == int(raw) else str(raw)
-    return str(raw)
+    return str(raw).strip()
 
 
 def _format_minutes(minutes: float) -> str:
@@ -354,9 +372,11 @@ def to_state(entity: dict, payload: dict):
     }
     if raw is not None:
         attrs["raw_value"] = raw
-    if _is_sentinel(raw):
+    sentinel = _is_sentinel(raw)
+    if entity.get("invalid_zero"):
+        attrs["reported"] = not sentinel
+    if sentinel:
         if entity.get("invalid_zero"):
-            attrs["reported"] = False
             return 0, attrs
         return None, attrs
     if entity["kind"] == "binary":
@@ -376,7 +396,7 @@ def to_state(entity: dict, payload: dict):
 
     if entity.get("fmt") == "duration":
         minutes = _to_float(raw)
-        if minutes is None or not math.isfinite(minutes):
+        if minutes is None or not math.isfinite(minutes) or minutes < 0:
             return None, attrs
         attrs["minutes"] = minutes
         return _format_minutes(minutes), attrs
@@ -457,6 +477,8 @@ def _convert_latlon(body: dict) -> bool:
     try:
         lat, lon = float(body.get("lat")), float(body.get("lon"))
     except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(lat) and math.isfinite(lon)):
         return False
     wlat, wlon = gcj02_to_wgs84(lat, lon)
     if abs(wlat - lat) < 1e-9 and abs(wlon - lon) < 1e-9:
