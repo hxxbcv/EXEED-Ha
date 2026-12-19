@@ -587,17 +587,317 @@ def test_review_fixes() -> None:
     check(api_mod.pick_vehicle(vehicles, None) == {"vin": "AAA"}, "非 reauth 取第一辆")
 
     cf = (ROOT / "custom_components" / "exeed" / "config_flow.py").read_text("utf-8")
+    cf_code = "\n".join(
+        line for line in cf.splitlines() if not line.lstrip().startswith("#")
+    )
     check(
-        "_get_reauth_entry" not in cf
-        and "data_updates" not in cf
+        "_get_reauth_entry(" not in cf_code
         and "async_update_reload_and_abort" in cf
-        and "data=new_data" in cf,
-        "config_flow 兼容 HA 2024.6-2024.10（不用 2024.11 API）",
+        and "data_updates=new_data" in cf
+        and "entry, data=new_data" not in cf,
+        "config_flow 走 HA 2024.11+ 的 data_updates= 合并语义（2026.12.0 实测）",
     )
     check(
         "except ExeedAuthError" in cf and "except ExeedApiError" in cf,
         "config_flow 认证错误与 API 错误分开提示",
     )
+
+
+
+
+def test_v045_fixes() -> None:
+    print("[12] v0.4.5 修复（退避 / 设备名 / 地址 / 坐标重试 / 数值健壮性）")
+    import asyncio
+
+    mods = _load_exeed_package()
+    coord_mod = mods["coordinator"]
+    mapping_mod = mods["mapping"]
+    geocode_mod = mods["geocode"]
+
+    fx = json.loads((ROOT / "tests" / "fixtures" / "samples.json").read_text("utf-8"))
+    status = fx["status"]
+    # 夹具坐标是 0.0/0.0（境外/无偏移），测转换要用国内公开坐标
+    sample_lat, sample_lon = "39.9087", "116.3975"
+
+    # --- 数值健壮性 ---
+    power = next(e for e in mapping_mod.ENTITIES if e["key"] == "acPower")
+    check(
+        mapping_mod.to_state(power, {"acCurrent": "65535", "acVoltage": "65535"})[0] is None,
+        "acPower 过滤 65535 哨兵（不再算出 429 万 kW）",
+    )
+    check(
+        mapping_mod.to_state(power, {"acCurrent": "0", "acVoltage": "220"})[0] == 0,
+        "acPower 0A 仍为 0",
+    )
+    check(
+        mapping_mod.to_state(power, {"acCurrent": "16", "acVoltage": "220"})[0] == 3.52,
+        "acPower 正常值不变",
+    )
+    check(
+        mapping_mod._is_sentinel("65535") and mapping_mod._is_sentinel("65535.000")
+        and mapping_mod._is_sentinel(65535) and mapping_mod._is_sentinel(65535.0)
+        and not mapping_mod._is_sentinel("other")
+        and not mapping_mod._is_sentinel(None),
+        "哨兵判断数值化（字符串/浮点/整数均命中）",
+    )
+    loss = next(e for e in mapping_mod.ENTITIES if e["key"] == "avgEnergyLoss")
+    st, at = mapping_mod.to_state(loss, {"avgEnergyLoss": 65535.0})
+    check(st == 0 and at.get("reported") is False, "数值 65535.0 也命中 invalid_zero")
+    speed = next(e for e in mapping_mod.ENTITIES if e["key"] == "speedCar")
+    check(mapping_mod.to_state(speed, {"speedCar": "inf"})[0] is None, "inf 不抛 OverflowError")
+    check(mapping_mod.to_state(speed, {"speedCar": "NaN"})[0] is None, "NaN 返回 None")
+    lock = next(e for e in mapping_mod.ENTITIES if e["key"] == "doorLock")
+    check(mapping_mod.to_state(lock, {"doorLock": 1})[0] == "on", "JSON 数值 1 也能匹配 on_values")
+    gear = next(e for e in mapping_mod.ENTITIES if e["key"] == "gearState")
+    check(mapping_mod.to_state(gear, {"gearState": 13})[0] == "D", "JSON 数值挡位 13 -> D")
+    heat = next(e for e in mapping_mod.ENTITIES if e["key"] == "steerWheelHeatLevel")
+    check(mapping_mod.to_state(heat, {"steerWheelHeatLevel": 2})[0] == "二档", "JSON 数值档位 2 -> 二档")
+    check(mapping_mod.to_state(heat, {"steerWheelHeatLevel": 2.0})[0] == "二档", "JSON 数值 2.0 -> 二档")
+    check(mapping_mod.to_state(heat, {"steerWheelHeatLevel": "4"})[0] == "关闭", "方向盘 4=关闭")
+
+    # --- geocode 二次转换重试已删 ---
+    check(
+        not hasattr(geocode_mod, "_amap_with_coord_guess"),
+        "geocode 无二次坐标转换重试",
+    )
+    calls = []
+
+    async def fake_lookup(session, lat, lon, key):
+        calls.append((lat, lon))
+        return {"address": "示例省示例市示例区示例路1号", "place": None, "source": "amap"}
+
+    async def fake_amap(session, lat, lon, key):
+        return {"place": None}
+
+    async def fake_nom(session, lat, lon):
+        return None
+
+    old_amap, old_nom = geocode_mod._amap, geocode_mod._nominatim
+    old_calls = []
+    geocode_mod._amap = lambda s, la, lo, k: _async_result(old_calls, (la, lo), None)
+    geocode_mod._nominatim = lambda s, la, lo: _async_result(old_calls, (la, lo), None)
+
+    async def _async_result(store, args, ret):
+        store.append(args)
+        return ret
+
+    try:
+        geocode_mod._CACHE.clear()
+
+        async def run_geo():
+            return await geocode_mod.async_reverse_geocode(
+                types.SimpleNamespace(), "39.9087", "116.3975", ""
+            )
+
+        asyncio.run(run_geo())
+        check(old_calls == [(39.9087, 116.3975)], "逆地理编码只用原始坐标请求一次")
+        check(
+            geocode_mod._key_digest("k1") != geocode_mod._key_digest("k2")
+            and geocode_mod._key_digest(None) == "",
+            "缓存键含 key 摘要",
+        )
+    finally:
+        geocode_mod._amap, geocode_mod._nominatim = old_amap, old_nom
+
+    # --- coordinator：退避 + 认证重试 + 地址清空 ---
+    class _Entry:
+        entry_id = "e1"
+        options = {}
+
+    class _OkApi:
+        eapp_token = "x"
+
+        def __init__(self):
+            self.sdk_calls = 0
+            self.status_calls = 0
+
+        def sdk_token_valid(self):
+            return True
+
+        async def async_refresh_sdk_token(self):
+            self.sdk_calls += 1
+
+        async def async_fetch_status(self):
+            self.status_calls += 1
+            return {**status, "lat": sample_lat, "lon": sample_lon}
+
+        async def eapp_call(self, *a, **k):
+            return {}
+
+    uc = sys.modules["homeassistant.helpers.update_coordinator"]
+
+    hass = types.SimpleNamespace()
+    coord = coord_mod.ExeedCoordinator(hass, _Entry(), _OkApi())
+    check(coord._base_interval == 60, "基础间隔 60 秒")
+    orig = coord._async_update_address
+
+    async def no_addr(data):
+        return None
+
+    coord._async_update_address = no_addr
+    coord._async_maybe_keepalive = lambda: _async_none()
+    data = asyncio.run(coord._async_update_data())
+    check(data.get("coords") == "wgs84", "成功路径返回 WGS-84 payload")
+
+    # 失败一次 -> 间隔翻倍
+    class _FailApi(_OkApi):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+
+        async def async_fetch_status(self):
+            if self.fail:
+                raise coord_mod.ExeedError("boom")
+            return await super().async_fetch_status()
+
+    fapi = _FailApi()
+    coord2 = coord_mod.ExeedCoordinator(hass, _Entry(), fapi)
+    coord2._async_update_address = no_addr
+    coord2._async_maybe_keepalive = lambda: _async_none()
+    for i in range(3):
+        try:
+            asyncio.run(coord2._async_update_data())
+        except Exception:
+            pass
+        check(
+            coord2.update_interval.total_seconds() == 60 * (2 ** (i + 1)),
+            f"第 {i + 1} 次失败后退避到 {60 * (2 ** (i + 1))} 秒",
+        )
+    fapi.fail = False
+    asyncio.run(coord2._async_update_data())
+    check(coord2.update_interval.total_seconds() == 60, "成功后恢复基础间隔")
+    coord2.failures = 8
+    coord2._apply_backoff()
+    check(coord2.update_interval.total_seconds() == 3600, "退避封顶 3600 秒")
+
+    # 认证错误重试一次后成功
+    class _AuthRetryApi(_OkApi):
+        def __init__(self):
+            super().__init__()
+            self.first = True
+
+        async def async_fetch_status(self):
+            self.status_calls += 1
+            if self.first:
+                self.first = False
+                raise coord_mod.ExeedAuthError("expired")
+            return {**status, "lat": sample_lat, "lon": sample_lon}
+
+    rapi = _AuthRetryApi()
+    coord3 = coord_mod.ExeedCoordinator(hass, _Entry(), rapi)
+    coord3._async_update_address = no_addr
+    coord3._async_maybe_keepalive = lambda: _async_none()
+    out = asyncio.run(coord3._async_update_data())
+    check(out.get("coords") == "wgs84" and rapi.sdk_calls == 1, "认证错误刷新后重试成功")
+
+    # 连续认证错误 -> ConfigEntryAuthFailed
+    class _AuthAlwaysApi(_OkApi):
+        async def async_fetch_status(self):
+            raise coord_mod.ExeedAuthError("expired")
+
+    aapi = _AuthAlwaysApi()
+    coord4 = coord_mod.ExeedCoordinator(hass, _Entry(), aapi)
+    coord4._async_update_address = no_addr
+    coord4._async_maybe_keepalive = lambda: _async_none()
+    try:
+        asyncio.run(coord4._async_update_data())
+        err = None
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    check(
+        isinstance(err, sys.modules["homeassistant.exceptions"].ConfigEntryAuthFailed),
+        "连续认证失败 -> ConfigEntryAuthFailed",
+    )
+
+    # 地址清空：坐标变了但逆地理编码失败
+    async def fail_geo(*a, **k):
+        return None
+
+    old_rev = coord_mod.async_reverse_geocode
+    coord_mod.async_reverse_geocode = fail_geo
+    try:
+        coord5 = coord_mod.ExeedCoordinator(hass, _Entry(), _OkApi())
+        coord5.address = "旧地址"
+        coord5.place = "旧地点"
+        coord5._address_key = (str(sample_lat), str(sample_lon))
+        asyncio.run(coord5._async_update_address({"lat": "39.9", "lon": "116.3"}))
+        check(
+            coord5.address is None and coord5.place is None,
+            "坐标变化且逆地理编码失败时清空旧地址",
+        )
+    finally:
+        coord_mod.async_reverse_geocode = old_rev
+
+    # --- 设备名不含 VIN 片段 ---
+    init_src = (ROOT / "custom_components" / "exeed" / "__init__.py").read_text("utf-8")
+    check(
+        'name="星纪元 ES"' in init_src and 'name=f"星途 {vin[-6:]}"' not in init_src,
+        "DeviceInfo.name 不再含 VIN 后 6 位",
+    )
+    check(
+        src_order_ok(init_src),
+        "孤儿清理在 async_forward_entry_setups 之前",
+    )
+
+    # --- 翻译文件 ---
+    en = json.loads(
+        (ROOT / "custom_components" / "exeed" / "translations" / "en.json").read_text("utf-8")
+    )
+    zh = json.loads(
+        (ROOT / "custom_components" / "exeed" / "translations" / "zh-Hans.json").read_text("utf-8")
+    )
+    strings = json.loads(
+        (ROOT / "custom_components" / "exeed" / "strings.json").read_text("utf-8")
+    )
+    for label, doc in (("en", en), ("zh-Hans", zh), ("strings", strings)):
+        check(
+            "reauth_successful" in doc["config"]["abort"]
+            and "reauth_failed" in doc["config"]["abort"],
+            f"{label} 翻译包含 reauth_successful / reauth_failed",
+        )
+    check(en["config"]["error"]["auth"] == "Token is invalid or has expired", "en.json 为英文")
+    check(
+        en["config"]["abort"]["reauth_successful"] == "Re-authentication successful",
+        "en.json reauth_successful 为英文",
+    )
+
+    # --- README 数字一致性 ---
+    readme = (ROOT / "README.md").read_text("utf-8")
+    check("120 个" not in readme and "114 个" not in readme, "README 不再写 120/114 旧数字")
+    check("共 122 个" in readme and "113 个默认启用" in readme, "README 数字与代码一致")
+    check("（78，其中 6 个" in readme, "README 高级字段 78 个")
+    hacs = json.loads((ROOT / "hacs.json").read_text("utf-8"))
+    check(
+        hacs.get("homeassistant") == "2024.11.0"
+        and "2024.11 及以上" in readme
+        and "2024.6 及以上" not in readme,
+        "hacs.json 最低 HA 版本 2024.11 与 README 一致（data_updates=）",
+    )
+
+    # --- device_tracker.available 纳入 super().available ---
+    dt_src = (ROOT / "custom_components" / "exeed" / "device_tracker.py").read_text("utf-8")
+    check(
+        "super().available" in dt_src and '"address": address' in dt_src,
+        "device_tracker available 考虑协调器状态并提供英文属性键",
+    )
+
+
+async def _async_none():
+    return None
+
+
+def src_order_ok(src: str) -> bool:
+    i = src.find("_async_cleanup_orphans(hass, entry)")
+    j = src.find("async_forward_entry_setups(entry, PLATFORMS)")
+    return 0 <= i < j
+
+
+def _async_result(store, args, ret):
+    async def coro():
+        store.append(args)
+        return ret
+
+    return coro()
 
 
 
@@ -612,6 +912,7 @@ def main() -> int:
     test_invalid_zero()
     test_api_errors()
     test_review_fixes()
+    test_v045_fixes()
     print()
     if FAILS:
         print(f"FAILED ({len(FAILS)}): " + "; ".join(FAILS))

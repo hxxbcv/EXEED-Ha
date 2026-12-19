@@ -12,7 +12,7 @@
 | 体系 | 主机 | 用途 | 签名 |
 |---|---|---|---|
 | eApp | `https://eapp-gw.lionaitech.com` | 账号、车辆列表、车辆详情、换取 NTSP token | `sha256(排序拼接 + secretKey)` |
-| TSP/NTSP | `https://cloudrivechery.mychery.com` | 车况实时数据 | `HMAC-SHA256(secret, 排序拼接 + secretKey + nonce + timestamp)` |
+| TSP/NTSP | `https://cloudrivechery.mychery.com` | 车况实时数据 | `HMAC-SHA256(secret, appId&data&requestId&version&secretKey&nonce&timestamp)` |
 
 App 里 eApp 签名由 `AppSignTool` 完成，TSP 签名由数字化 SDK 的
 `DTSPHttpParamBuilder` 完成；两者拼串规则同源（key 按字典序、`k=v&`），
@@ -120,10 +120,11 @@ eApp token (JWT, 实测约 30 天)
               └─ sdk_token 用作车况请求的 access_token
 ```
 
-- `sdk_token` 过期前 1 小时自动刷新（集成内实现）
+- `sdk_token` 过期前 1 小时自动刷新（集成内实现）；失败时按指数退避重试，封顶 1 小时
 - 每次刷新都必须在线，不需要手机
 - eApp token 每 6 小时调一次 `/user/app/user/v1/renewalToken` 保活（该调用是否能延长 token 有效期尚未验证）
-- eApp token 失效 → 集成触发 reauth，需要重新粘贴（因为短信登录入口尚未找到）
+- eApp token 失效 → 车况请求连续两次 `ExeedAuthError` 后集成抛 `ConfigEntryAuthFailed` 触发 reauth，需要重新粘贴（因为短信登录入口尚未找到）
+- 坐标系：车况里的 `lat/lon` 实测是 **GCJ-02**；高德逆地理编码直接用原始坐标，写入 HA 的坐标由 `payload_to_wgs84` 转成 **WGS-84**（与 HA zone/地图一致）
 
 ---
 

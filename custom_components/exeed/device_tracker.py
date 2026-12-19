@@ -67,17 +67,30 @@ class ExeedTracker(CoordinatorEntity, TrackerEntity):
 
     @property
     def extra_state_attributes(self) -> dict:
-        """补充可读坐标：HA 只把 state 显示为「在家/离家」，坐标在属性里。"""
+        """补充可读坐标：HA 只把 state 显示为「在家/离家」，坐标在属性里。
+
+        中文键保留（旧模板兼容），同时给英文别名（模板/自动化里用 ASCII 键更稳）。
+        坐标是 WGS-84（payload_to_wgs84 转换后），地址来自原始 GCJ-02 逆地理编码。
+        """
         lat, lon = self.latitude, self.longitude
         address = getattr(self.coordinator, "address", None)
         place = getattr(self.coordinator, "place", None)
+        location = f"{lat}, {lon}" if lat is not None and lon is not None else None
         return {
             "地址": address,
             "地点名": place,
-            "位置": f"{lat}, {lon}" if lat is not None and lon is not None else None,
+            "位置": location,
+            "address": address,
+            "place": place,
+            "location": location,
             "source_field": "lat / lon",
         }
 
     @property
     def available(self) -> bool:
-        return self.latitude is not None and self.longitude is not None
+        # 轮询失败时必须和其它实体一样不可用，否则会一直报旧坐标（旧「在家」）。
+        return (
+            super().available
+            and self.latitude is not None
+            and self.longitude is not None
+        )

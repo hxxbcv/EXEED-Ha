@@ -53,7 +53,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     device_info = DeviceInfo(
         identifiers={(DOMAIN, vin)},
-        name=f"星途 {vin[-6:]}",
+        # 设备名不含 VIN 片段（会进设备注册表与 UI）；VIN 只在 entry 里。
+        name="星纪元 ES",
         manufacturer="EXEED",
         model="星纪元 ES",
     )
@@ -62,9 +63,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "api": api,
         "device_info": device_info,
     }
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # 先清实体注册表（迁移 + 孤儿），再注册平台：平台变更后旧平台条目还占着
+    # entity_id 时先 setup，会出现 _2 后缀或旧 state 残留。
     await _async_migrate_registry(hass, entry)
     await _async_cleanup_orphans(hass, entry)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _LOGGER.info(
         "星途 %s 已加载：车况字段 %d 个，实体平台 %s",
         vin[-6:],
@@ -89,6 +92,7 @@ async def _async_migrate_registry(hass: HomeAssistant, entry: ConfigEntry) -> No
     migrated = set(((await store.async_load()) or {}).get("done", []))
 
     vin_suffix = entry.data[CONF_VIN][-6:]
+    legacy_unique_ids = {f"{entry.entry_id}_{k}" for k in LEGACY_DUP_KEYS}
     changed = 0
     for reg in list(registry.entities.values()):
         if reg.config_entry_id != entry.entry_id or reg.platform != DOMAIN:
@@ -109,7 +113,7 @@ async def _async_migrate_registry(hass: HomeAssistant, entry: ConfigEntry) -> No
             registry.async_remove(reg.entity_id)
             changed += 1
             continue
-        is_legacy = reg.unique_id in {f"{entry.entry_id}_{k}" for k in LEGACY_DUP_KEYS}
+        is_legacy = reg.unique_id in legacy_unique_ids
         if is_legacy:
             if reg.disabled_by is None and MIGRATION_KEY not in migrated:
                 registry.async_update_entity(

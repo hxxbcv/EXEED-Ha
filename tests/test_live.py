@@ -43,8 +43,9 @@ async def main() -> int:
             print("WARN: 该账号下没有车辆")
             return 1
 
-        info = await api.async_refresh_sdk_token()
-        print(f"sdk_token 刷新: userId={info.get('userId')} ntspUserId={info.get('ntspUserId')}")
+        await api.async_refresh_sdk_token()
+        # 不打印 userId/ntspUserId（账号级标识，可能被贴到公开 issue）。
+        print("sdk_token 刷新: 成功")
 
         status = await api.async_fetch_status()
         raw = status.get("data") if isinstance(status.get("data"), str) else status

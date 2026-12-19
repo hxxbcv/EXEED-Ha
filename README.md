@@ -30,7 +30,7 @@
 | 是 | 不是 |
 |---|---|
 | 一个 HA 自定义集成（`custom_components/exeed`） | 官方 SDK |
-| 只读车况实体：120 个（sensor/binary_sensor，114 个默认启用）+ 1 个 device_tracker | 车控工具 |
+| 只读车况实体：119 个（sensor/binary_sensor，113 个默认启用；6 个「旧口径」默认禁用）+ `车辆地址` / `地点名` 2 个 + 1 个 device_tracker，共 122 个 | 车控工具 |
 | 云端轮询（Cloud Polling） | 本地 CAN/OBD 接入 |
 | 需要一次性的 eApp token（约 30 天有效，过期需重新抓） | 无需配置的即插即用 |
 
@@ -38,11 +38,11 @@
 
 ## 特性
 
-- **119 个车况字段**的只读解析，暴露为 120 个实体（114 个默认启用；6 个「旧口径」重复项默认禁用），另有 `车辆地址`、`地点名`（逆地理编码）与 `device_tracker`
+- 云端 **119 个字段** → **119 个车况实体**（其中 `慢充功率` 由 `acCurrent/acVoltage` 派生；113 个默认启用，6 个「旧口径」重复项默认禁用），另有 `车辆地址`、`地点名`（逆地理编码）与 `device_tracker`，共 122 个实体
 - 语义未证实的枚举**不瞎翻译**：实体名带 `(待确认)`，原始值放 `raw_value` 属性
 - `DataUpdateCoordinator` 统一轮询，所有实体共享一次请求
 - **token 全生命周期管理**：`sdk_token`（12 天）自动刷新、eApp token 每 6 小时保活、到期前 7 天日志预警、失效触发 reauth
-- 网络异常退避重试，token 失效才抛 `ConfigEntryAuthFailed`
+- 网络/服务异常按指数退避（60s→120s→…，封顶 1 小时；一次成功即恢复原间隔），token 失效才抛 `ConfigEntryAuthFailed`
 - `diagnostics` 默认脱敏（token/VIN/坐标/签名一律打码）
 - 零第三方依赖（只用 Home Assistant 自带的 `aiohttp`）
 
@@ -80,7 +80,7 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 # 重启 Home Assistant
 ```
 
-要求 Home Assistant 2024.6 及以上。
+要求 Home Assistant 2024.11 及以上。
 
 ---
 
@@ -190,11 +190,11 @@ cp -r custom_components/exeed /path/to/homeassistant/config/custom_components/
 3. 把生成的 Key 粘进「配置 → 高德 Web 服务 Key」；
 4. 保存后下一次刷新数据时地址就会更新（坐标没变则沿用缓存）。
 
-**坐标系**：高德只认 GCJ-02，车厂给的坐标可能是 WGS-84。集成会先用原始坐标请求，只有当结果里既没有 AOI 也没有社区名时才用 WGS-84→GCJ-02 转换后的坐标重试一次，因此不会额外消耗配额，也能避免「抓错隔壁小区」。
+**坐标系**：云端原始 `lat/lon` 实测是 **GCJ-02**（v0.3.7 之前直接和 HA 的 WGS-84 zone 比对会偏 400–500 米）。高德只认 GCJ-02，所以逆地理编码直接用原始坐标请求、不做任何转换；只有给实体/地图用的坐标才转成 WGS-84（`payload_to_wgs84`，往返误差 <2 米）。
 
 </details>
 
-### 高级 / 内部字段（74，其中 6 个「旧口径」默认禁用）
+### 高级 / 内部字段（78，其中 6 个「旧口径」默认禁用）
 
 <details><summary>展开表格</summary>
 
@@ -387,7 +387,7 @@ python3 tools/verify_capture.py capture.txt
 │   ├── config_flow.py     # 配置/选项/reauth
 │   ├── const.py           # 端点与 App 级常量
 │   ├── coordinator.py     # DataUpdateCoordinator
-│   ├── mapping.py         # 119 字段 + 1 派生 → 120 实体（6 个旧口径默认禁用）
+│   ├── mapping.py         # 119 个实体定义（含 1 个派生、6 个旧口径默认禁用）
 │   ├── entity.py          # 实体基类
 │   ├── sensor.py / binary_sensor.py / device_tracker.py
 │   └── diagnostics.py     # 脱敏诊断
@@ -407,7 +407,7 @@ python3 tools/verify_capture.py capture.txt
 看实体「车辆数据时间」——它表示车辆**最后一次上报**的时间，而「systemDatetime」是服务端当前时间。车辆休眠或离线时数据不会变，这与官方 App 表现一致；轮询只读云端缓存，**不会唤醒车辆**。
 
 **Q：响应里有 119 个字段，实体也是 119 个吗？**
-不是。云端 119 个字段里 `steeringWheelState` 与 `steerWheelHeatLevel` 合并成一个「方向盘加热」（取档位字段），所以是 118 个字段实体，另加 `慢充功率`（派生）、`车辆地址`、`地点名` 三个非字段实体和 device_tracker，共 122 个实体。v0.3.2 起 6 个「旧口径」续航实体默认禁用。多口径冗余（CLTC/WLTC 双续航、bar 与 kPa 双胎压）、哨兵值（65535）、内部量和行程统计也在其中；嫌实体列表长，可在实体设置里逐个禁用。
+不是，是 122 个实体。云端 119 个字段对应 `mapping.ENTITIES` 里的 119 个实体定义（其中 `慢充功率` 由 `acCurrent`/`acVoltage` 计算得出，其余 118 个是按字段名一一对应；`steeringWheelState` 已并入「方向盘加热」，不再单独建实体），再加 `车辆地址`、`地点名` 两个派生实体和 1 个 `device_tracker`，共 122 个。其中 6 个「旧口径」续航实体默认禁用。多口径冗余（CLTC/WLTC 双续航、bar 与 kPa 双胎压）、哨兵值（65535）、内部量和行程统计也在其中；嫌实体列表长，可在实体设置里逐个禁用。
 
 **Q：会不会让车机耗电或导致账号异常？**
 不会。取的是云端缓存，不唤醒车辆；默认 60 秒一次，可在集成选项里调（最小 30 秒）。

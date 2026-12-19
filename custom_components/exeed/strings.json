@@ -22,7 +22,8 @@
     "abort": {
       "already_configured": "该车辆已配置",
       "sms_not_verified": "短信登录链路尚未验证，暂不可用",
-      "reauth_successful": "重新认证成功"
+      "reauth_successful": "重新认证成功",
+      "reauth_failed": "重新认证失败：找不到原来的配置条目，请删除后重新添加集成"
     }
   },
   "options": {

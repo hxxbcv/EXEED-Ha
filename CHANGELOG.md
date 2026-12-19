@@ -2,6 +2,23 @@
 
 本文件从 v0.4.2 起补齐历史记录（此前只写到 v0.3.0，中间版本按 git 提交补写）。
 
+## v0.4.5
+- **修复坐标系二次转换**：`geocode` 的 `_amap_with_coord_guess` 曾在首次请求拿不到 POI/社区名时，把原始坐标当成 WGS-84 再做 `wgs84_to_gcj02` 重试一次（云端原始坐标实测本来就是 GCJ-02，相当于再偏约 500 米）。现删除该重试，逆地理编码一律用原始 GCJ-02 坐标请求高德；README/PROTOCOL 同步说明「云端 GCJ-02 → 高德直接用；写入 HA 的坐标才转 WGS-84」
+- **`config_flow` 改用 `async_update_reload_and_abort(entry, data_updates=new_data)`**（HA 2024.11+ 合并语义，2026.12.0 实测可用），不再用整体替换的 `data=`；`hacs.json` 最低 HA 版本同步提升到 **2024.11.0**（README 同步）；配置表单 catch `(aiohttp.ClientError, TimeoutError)`，超时不再让流程抛「Unknown error」；reauth 时找不到原配置条目直接 `abort(reason="reauth_failed")`，不再落回「新建条目」
+- **设置流程顺序调整**：`_async_migrate_registry` 与 `_async_cleanup_orphans` 移到 `async_forward_entry_setups` 之前，避免平台变更后旧平台实体占着 entity_id 导致新实体产生 `_2` 后缀或旧 state 残留；迁移的 legacy 集合提到循环外
+- **设备名不再带 VIN 后 6 位**：`DeviceInfo.name` 由 `星途 {vin[-6:]}` 改为 `星纪元 ES`（设备注册表/界面不再出现 VIN 片段）
+- **`device_tracker.available` 纳入 `super().available`**：轮询失败时位置实体与其它实体一起显示不可用，不再持续报旧坐标（旧「在家」）；属性保留中文键并新增英文别名 `address` / `place` / `location`
+- **`mapping` 哨兵与数值健壮性**：65535 判定改为数值化比较（覆盖 `"65535.000"`、数值 65535.0 等）；`acPower` 派生过滤 `acCurrent`/`acVoltage` 的 65535 哨兵（之前会算出约 429 万 kW）；`on_values`/`options` 匹配先把码值归一化（`_code_key`：JSON 数值 `2`/`2.0` 与字符串 `"2"` 等价）；`inf`/`nan` 不再触发 `OverflowError`，NaN 值返回 None
+- **网络异常指数退避**：`coordinator` 失败后 `update_interval = 基础间隔 × 2^failures`，封顶 `MAX_RETRY_INTERVAL = 3600` 秒，一次成功即恢复基础间隔（基础间隔不小于 `MIN_UPDATE_INTERVAL`）；eApp token 到期前 7 天起每天只在 `days_left` 变化时写一次 warning（之前只在加载时判断一次）
+- **坐标变化但逆地理编码失败时清空旧地址**：不再继续显示上一次位置的 `车辆地址` / `地点名`
+- **诊断 `last_exception` 只输出异常类型 + 分类码**（如 `UpdateFailed (update)`），不再输出可能带 URL/账号文案的原始 message；`SENSITIVE_ENTITY_KEYS` 改为子串匹配，覆盖 future 后缀
+- **英文翻译补齐**：`translations/en.json` 全部译为英文并补齐 `reauth_successful` / `reauth_failed`；`strings.json` / `zh-Hans.json` 同步新增 `abort.reauth_failed`
+- **`geocode` 缓存**：缓存键加入高德 key 摘要（sha256 前 12 位），避免换 key 后命中旧结果；容量上限 256，满则清空
+- **`tests/test_live.py` 不再打印 `userId` / `ntspUserId`**
+- 离线测试新增：哨兵数值化/`acPower` 哨兵/NaN/inf/数值型码值、退避（翻倍/封顶/恢复）、认证错误重试一次并成功、连续认证失败 `ConfigEntryAuthFailed`、坐标变化且逆地理编码失败清空旧地址、`geocode` 无二次转换重试、设备名与清理顺序、`config_flow` 的 `data_updates` 断言、三份翻译键、README 数字一致性
+- README 数字订正：119 个实体定义（113 启用 + 6 禁用，其中 25 个 binary）+ `车辆地址`/`地点名` + `device_tracker` = 122；高级/内部字段 78 个；删除过时的「120 个（114 启用）」表述
+- PROTOCOL.md：TSP 签名摘要与 §3 精确 preimage 顺序统一；补充 `sdk_token` 刷新失败退避、坐标系说明
+
 ## v0.4.4
 - **修复诊断信息脱敏遗漏 `user_id`**：`REDACT_KEYS` 里写的是 `userId`，实际条目键是 `user_id`，且 `_redact()` 用 `k.lower()` 比对，导致 `user_id` 明文出现在诊断输出里。现统一小写，并补上 `user_id` / `userid`
 - **修复 token 过期后的重新认证（reauth）走不通**：reauth 流程之前复用首次配置步骤，成功后被 `_abort_if_unique_id_configured()` 判定「该车辆已配置」而中止，原条目凭据不会被替换。现在 reauth 走 `async_update_reload_and_abort` 更新原条目的 `eapp_token` / `sdk_token` / `user_id`；若新 token 对应的车辆与原条目不一致，提示新的错误 `wrong_vehicle`
@@ -9,8 +26,8 @@
 - **API 层错误归一化**：`eapp_call` / `async_fetch_status` 检查 HTTP 状态码（>=400 抛 `ExeedApiError`），响应非 JSON 也包装成 `ExeedApiError`；coordinator 捕获 `aiohttp.ClientError` / `TimeoutError` 转 `UpdateFailed` 并计入 `failures`，不再在 HA 日志里打整段 traceback
 - **诊断信息补脱敏高德 `amap_key`**：`entry.options` 里的高德 Key 之前会明文出现在诊断输出里；同时对含 VIN / 经纬度 / 地址的实体不再输出 state 值（仅输出 `**redacted**`）
 - **HTTP 401/403 归类为认证错误**：`eapp_call` 与 `async_fetch_status` 遇 HTTP 401/403 抛 `ExeedAuthError`（触发 reauth 链路），其余 >=400 才是 `ExeedApiError`；TSP 状态字段 `data` 非法 JSON 也归一化为 `ExeedApiError`
-- **配置页错误提示分开**：认证失败显示「认证失败」，HTTP 5xx / 网络异常显示 `cannot_connect`；未用 import 清理
-- **重新认证兼容 HA 2024.6–2024.10**：改用 `self.context["entry_id"]` + `async_get_entry` 取原条目、`async_update_reload_and_abort(entry, data=new_data)`（不使用 2024.11 才有的 `_get_reauth_entry` / `data_updates`），`hacs.json` 最低版本保持 2024.6.0
+- **配置页错误提示分开**：认证失败显示 `error.auth`（「token 无效或已过期」），HTTP 5xx / 网络异常显示 `cannot_connect`；未用 import 清理
+- **重新认证兼容 HA 2024.6–2024.10**：改用 `self.context["entry_id"]` + `async_get_entry` 取原条目（不使用 2024.11 才有的 `_get_reauth_entry`）；v0.4.5 起改用 `data_updates=` 合并语义并把 `hacs.json` 最低版本提升到 2024.11.0（2024.6–2024.10 上 reauth 的 `data_updates=` 会 TypeError）
 - **多车账号重新认证按 VIN 匹配**：不再只取 `vehicles[0]` 比对，改为在车辆列表中按原条目的 VIN 查找，避免列表顺序变化误报 `wrong_vehicle`
 - 离线测试新增 API 异常归一化（含 401/403 认证分类、非 JSON / 非 dict / 非法状态字段）断言，并补齐诊断脱敏、coordinator 网络错误、keepalive 吞异常、reauth VIN 匹配等断言
 - 实体配置保持 v0.4.3 不变（此前计划的「回退到 v0.3.9」已取消）

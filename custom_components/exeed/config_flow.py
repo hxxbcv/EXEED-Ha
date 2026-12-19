@@ -52,14 +52,18 @@ class ExeedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 else:
                     entry = None
                     if self.source == config_entries.SOURCE_REAUTH:
-                        # 兼容 HA 2024.6–2024.10：不用 2024.11 才提供的
-                        # reauth 快捷 API，改从 context 取原条目。
+                        # 不依赖 _get_reauth_entry 快捷 API（2024.11 才公开），
+                        # 直接从 context 取原条目，兼容范围更宽；找不到就 abort，
+                        # 不落回「新建条目」分支。
                         entry_id = self.context.get("entry_id")
                         entry = (
                             self.hass.config_entries.async_get_entry(entry_id)
                             if entry_id
                             else None
                         )
+                        if entry is None:
+                            # 重新认证却找不到原条目：不要落回「新建条目」分支。
+                            return self.async_abort(reason="reauth_failed")
                     expected_vin = entry.data.get(CONF_VIN) if entry else None
                     vehicle = pick_vehicle(vehicles, expected_vin)
                     if expected_vin and vehicle is None:
@@ -79,8 +83,9 @@ class ExeedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         if entry is not None:
                             # 重新认证：不能走 _abort_if_unique_id_configured（该 VIN
                             # 已被原条目占用，会直接 abort「已配置」），而是更新原条目。
+                            # HA 2024.11+ 的推荐写法 data_updates= 会合并进现有 data。
                             return self.async_update_reload_and_abort(
-                                entry, data=new_data
+                                entry, data_updates=new_data
                             )
                         await self.async_set_unique_id(vin)
                         self._abort_if_unique_id_configured()
@@ -93,7 +98,9 @@ class ExeedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except ExeedApiError as err:
                 _LOGGER.warning("eApp API error: %s", err)
                 errors["base"] = "cannot_connect"
-            except aiohttp.ClientError:
+            except (aiohttp.ClientError, TimeoutError):
+                # aiohttp 的 timeout= 到期抛的是 asyncio.TimeoutError（3.11+ 即 TimeoutError），
+                # 不是 ClientError 子类，必须单独接住，否则配置流直接崩成 Unknown error。
                 errors["base"] = "cannot_connect"
         return self.async_show_form(
             step_id="token",

@@ -267,6 +267,7 @@ def orphan_reason(
 
 
 INVALID_VALUES = {"65535", "65535.0", "65535.00"}
+INVALID_NUMBER = 65535.0
 
 
 def value_of(payload: dict, key: str):
@@ -280,8 +281,35 @@ def value_of(payload: dict, key: str):
 def _to_float(value) -> float | None:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _is_sentinel(raw) -> bool:
+    """65535（哨兵）判断：兼容字符串 "65535"/"65535.0"/"65535.000" 与数值 65535。
+
+    非数字文本不会被当作哨兵（返回 False），交给后续逻辑。
+    """
+    if raw is None:
+        return False
+    text = str(raw).strip()
+    if text in INVALID_VALUES:
+        return True
+    try:
+        return float(text) == INVALID_NUMBER
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _code_key(raw) -> str:
+    """码值统一成字符串：JSON 数值 2 / 2.0 都视作 "2"，字符串原样返回。"""
+    if isinstance(raw, bool):
+        return str(raw).lower()
+    if isinstance(raw, int):
+        return str(raw)
+    if isinstance(raw, float):
+        return str(int(raw)) if math.isfinite(raw) and raw == int(raw) else str(raw)
+    return str(raw)
 
 
 def _format_minutes(minutes: float) -> str:
@@ -298,9 +326,18 @@ def _format_minutes(minutes: float) -> str:
 def _compute(kind: str, payload: dict):
     """派生实体：不直接对应某个云端字段。"""
     if kind == "ac_power":
-        current = _to_float(value_of(payload, "acCurrent"))
-        voltage = _to_float(value_of(payload, "acVoltage"))
+        cur_raw = value_of(payload, "acCurrent")
+        vol_raw = value_of(payload, "acVoltage")
+        # 65535 是云端「未上报」哨兵，不能拿去做乘法（会得到 ~429 万 kW）。
+        if cur_raw is None or vol_raw is None:
+            return None
+        if _is_sentinel(cur_raw) or _is_sentinel(vol_raw):
+            return None
+        current = _to_float(cur_raw)
+        voltage = _to_float(vol_raw)
         if current is None or voltage is None:
+            return None
+        if not (math.isfinite(current) and math.isfinite(voltage)):
             return None
         if current <= 0 or voltage <= 0:
             return 0
@@ -317,7 +354,7 @@ def to_state(entity: dict, payload: dict):
     }
     if raw is not None:
         attrs["raw_value"] = raw
-    if raw in INVALID_VALUES:
+    if _is_sentinel(raw):
         if entity.get("invalid_zero"):
             attrs["reported"] = False
             return 0, attrs
@@ -325,7 +362,8 @@ def to_state(entity: dict, payload: dict):
     if entity["kind"] == "binary":
         if raw is None:
             return None, attrs
-        return ("on" if raw in entity.get("on_values", []) else "off"), attrs
+        on_values = {_code_key(v) for v in entity.get("on_values", [])}
+        return ("on" if _code_key(raw) in on_values else "off"), attrs
 
     compute = entity.get("compute")
     if compute:
@@ -338,21 +376,25 @@ def to_state(entity: dict, payload: dict):
 
     if entity.get("fmt") == "duration":
         minutes = _to_float(raw)
-        if minutes is None:
+        if minutes is None or not math.isfinite(minutes):
             return None, attrs
         attrs["minutes"] = minutes
         return _format_minutes(minutes), attrs
     opts = entity.get("options") or {}
     if opts:
-        return opts.get(raw, raw), attrs
+        # 码值映射只按字符串精确匹配（"0" 与 0.0 不能靠数值相等混为一谈，
+        # 否则浮点表示问题会让不同档位串值）；匹配不上就显示原始值。
+        return opts.get(_code_key(raw), raw), attrs
     # numeric?
     try:
         num = float(raw)
-        if num == int(num):
-            num = int(num)
-        return num, attrs
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return raw, attrs
+    if not math.isfinite(num):
+        return None, attrs
+    if num == int(num):
+        num = int(num)
+    return num, attrs
 
 
 

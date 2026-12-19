@@ -3,33 +3,35 @@
     "step": {
       "user": {
         "title": "星途 EXEED",
-        "description": "选择登录方式。当前仅 eApp token 路径已完整验证；短信登录链路仍在验证中。"
+        "description": "Choose a sign-in method. Only the eApp token path is fully verified; the SMS path is still being validated."
       },
       "token": {
         "title": "eApp token",
-        "description": "Paste the eApp access token (JWT, a long string starting with eyJ). No \"Bearer \" prefix needed; if present it is stripped automatically. {hint}",
+        "description": "Paste the eApp access token from the app (JWT, a long string starting with eyJ). No \"Bearer \" prefix is needed; if present it is stripped automatically. {hint}",
         "data": {
           "eapp_token": "eApp token"
         }
       }
     },
     "error": {
-      "auth": "token 无效或已过期",
-      "cannot_connect": "无法连接云端服务",
-      "no_vehicle": "该账号下没有已绑定车辆",
-      "wrong_vehicle": "该 token 对应的车辆与当前配置的车辆不一致"
+      "auth": "Token is invalid or has expired",
+      "cannot_connect": "Unable to reach the cloud service",
+      "no_vehicle": "No vehicle is bound to this account",
+      "wrong_vehicle": "The vehicle for this token does not match the configured vehicle"
     },
     "abort": {
-      "already_configured": "该车辆已配置",
-      "sms_not_verified": "短信登录链路尚未验证，暂不可用"
+      "already_configured": "This vehicle is already configured",
+      "sms_not_verified": "The SMS sign-in flow is not verified yet",
+      "reauth_successful": "Re-authentication successful",
+      "reauth_failed": "Re-authentication failed: the original configuration entry could not be found. Please remove and re-add the integration."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "轮询设置",
+        "title": "Polling settings",
         "data": {
-          "update_interval": "刷新间隔（秒）",
+          "update_interval": "Refresh interval (seconds)",
           "amap_key": "AMap Web Service key (optional, for place name and Chinese address)"
         }
       }

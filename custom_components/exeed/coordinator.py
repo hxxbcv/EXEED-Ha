@@ -23,9 +23,12 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    MIN_UPDATE_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
+# 轮询失败后的退避上限：最多 1 小时一次（轮询恢复成功后立刻回到正常间隔）。
+MAX_RETRY_INTERVAL = 3600
 
 
 class ExeedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -35,11 +38,12 @@ class ExeedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, hass: HomeAssistant, entry: ConfigEntry, api: ExeedApi
     ) -> None:
         interval = entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
+        self._base_interval = max(int(interval), MIN_UPDATE_INTERVAL)
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=interval),
+            update_interval=timedelta(seconds=self._base_interval),
             config_entry=entry,
         )
         self.api = api
@@ -51,41 +55,59 @@ class ExeedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.geo_source: str | None = None
         self._address_key: tuple | None = None
         self._last_keepalive = 0.0
+        self._last_warn_day: int | None = None
         self.token_info = token_info(api.eapp_token)
-        if needs_warning(self.token_info):
-            _LOGGER.warning(
-                "eApp token 将在 %.1f 天后过期，请准备重新认证", self.token_info["days_left"]
-            )
+        self._warn_token_if_needed()
+
+    def _warn_token_if_needed(self) -> None:
+        """到期前 7 天起每天写一次日志提醒（距离过期天数变化才提醒）。"""
+        self.token_info = token_info(self.api.eapp_token)
+        if not needs_warning(self.token_info):
+            return
+        day = int(self.token_info.get("days_left") or 0)
+        if day == self._last_warn_day:
+            return
+        self._last_warn_day = day
+        _LOGGER.warning(
+            "eApp token 将在 %.1f 天后过期，请准备重新认证", self.token_info["days_left"]
+        )
+
+    def _apply_backoff(self) -> None:
+        """失败退避：interval * 2^failures，封顶 MAX_RETRY_INTERVAL 秒。"""
+        delay = min(self._base_interval * (2 ** min(self.failures, 8)), MAX_RETRY_INTERVAL)
+        self.update_interval = timedelta(seconds=delay)
+
+    def _reset_backoff(self) -> None:
+        self.update_interval = timedelta(seconds=self._base_interval)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            if not self.api.sdk_token_valid():
-                await self.api.async_refresh_sdk_token()
-            data = await self.api.async_fetch_status()
+            try:
+                if not self.api.sdk_token_valid():
+                    await self.api.async_refresh_sdk_token()
+                data = await self.api.async_fetch_status()
+            except ExeedAuthError:
+                # One retry: the access token may simply have expired server-side.
+                try:
+                    await self.api.async_refresh_sdk_token()
+                    data = await self.api.async_fetch_status()
+                except ExeedAuthError as err2:
+                    self.failures += 1
+                    self._apply_backoff()
+                    raise ConfigEntryAuthFailed("eApp token 已失效，请重新认证") from err2
             self.failures = 0
+            self._reset_backoff()
+            self._warn_token_if_needed()
             await self._async_update_address(data)  # 高德要 GCJ-02，先用原始坐标
             await self._async_maybe_keepalive()
             return payload_to_wgs84(data)
-        except ExeedAuthError as err:
-            # One retry: the access token may simply have expired server-side.
-            try:
-                await self.api.async_refresh_sdk_token()
-                data = await self.api.async_fetch_status()
-                self.failures = 0
-                await self._async_update_address(data)
-                return payload_to_wgs84(data)
-            except ExeedAuthError as err2:
-                raise ConfigEntryAuthFailed(str(err2)) from err2
-            except ExeedError as err2:
-                raise UpdateFailed(str(err2)) from err2
-            except (aiohttp.ClientError, TimeoutError) as err2:
-                self.failures += 1
-                raise UpdateFailed(f"网络错误: {type(err2).__name__}: {err2}") from err2
         except ExeedError as err:
             self.failures += 1
+            self._apply_backoff()
             raise UpdateFailed(str(err)) from err
         except (aiohttp.ClientError, TimeoutError) as err:
             self.failures += 1
+            self._apply_backoff()
             raise UpdateFailed(f"网络错误: {type(err).__name__}: {err}") from err
 
     async def _async_update_address(self, data: dict) -> None:
@@ -102,6 +124,11 @@ class ExeedCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.address = result.get("address")
             self.place = result.get("place")
             self.geo_source = result.get("source")
+        else:
+            # 坐标变了但这次逆地理编码失败：不能继续显示上一次位置的地址。
+            self.address = None
+            self.place = None
+            self.geo_source = None
         _LOGGER.debug("exeed: 车辆地址 %s / 地点名 %s", self.address, self.place)
 
     async def _async_maybe_keepalive(self) -> None:

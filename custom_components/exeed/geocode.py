@@ -8,11 +8,13 @@
 3. BigDataCloud（最后兜底）
 
 返回 ``{"address": "xx市xx区xx路1号xx小区", "place": "xx小区"|None, "source": ...}``。
-高德只认 GCJ-02，车厂坐标可能是 WGS-84，偏差 300–600 米会抓错小区，
-所以先用原始坐标，结果里没有 AOI/社区时再用转换后的坐标重试一次。
+高德只认 GCJ-02；实测车厂云端给的原始坐标就是 GCJ-02（v0.3.7 之前
+直接拿去和 HA 的 WGS-84 zone 比对会偏 400–500 米），因此这里直接用
+原始坐标请求高德，不再做任何二次坐标转换（否则会再偏一次抓错小区）。
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 from typing import Any
@@ -32,6 +34,7 @@ _PI = math.pi
 _GCJ_A = 6378245.0
 _GCJ_EE = 0.00669342162296594323
 _CACHE: dict[tuple, dict[str, Any]] = {}
+_CACHE_MAX = 256
 
 
 def _out_of_china(lat: float, lon: float) -> bool:
@@ -174,22 +177,6 @@ async def _amap(session, lat: float, lon: float, key: str) -> dict[str, Any] | N
     return {"address": address, "place": place, "source": "amap"}
 
 
-async def _amap_with_coord_guess(
-    session, lat: float, lon: float, key: str
-) -> dict[str, Any] | None:
-    """先用原始坐标；拿不到 AOI/社区时按 WGS-84 转换后重试一次。"""
-    first = await _amap(session, lat, lon, key)
-    if first and first.get("place"):
-        return first
-    conv_lat, conv_lon = wgs84_to_gcj02(lat, lon)
-    if (round(conv_lat, 6), round(conv_lon, 6)) == (round(lat, 6), round(lon, 6)):
-        return first
-    second = await _amap(session, conv_lat, conv_lon, key)
-    if second and (second.get("place") or not first):
-        return second
-    return first
-
-
 async def _nominatim(session, lat: float, lon: float) -> dict[str, Any] | None:
     url = "https://nominatim.openstreetmap.org/reverse"
     params = {
@@ -249,6 +236,18 @@ async def _bigdatacloud(session, lat: float, lon: float) -> dict[str, Any] | Non
     return {"address": text, "place": None, "source": "bigdatacloud"}
 
 
+def _key_digest(amap_key: str | None) -> str:
+    if not amap_key:
+        return ""
+    return hashlib.sha256(amap_key.encode("utf-8")).hexdigest()[:12]
+
+
+def _cache_put(key: tuple, value: dict[str, Any]) -> None:
+    if len(_CACHE) >= _CACHE_MAX:
+        _CACHE.clear()
+    _CACHE[key] = value
+
+
 async def async_reverse_geocode(
     hass: HomeAssistant,
     lat: Any,
@@ -265,14 +264,15 @@ async def async_reverse_geocode(
     if lat_f == 0 and lon_f == 0:
         return None
 
-    cache_key = (round(lat_f, 5), round(lon_f, 5), bool(amap_key))
+    # 键里用 key 的摘要，避免换 key 后命中旧 key 的结果；结果缓存有上限。
+    cache_key = (round(lat_f, 5), round(lon_f, 5), _key_digest(amap_key))
     if cache_key in _CACHE:
         return _CACHE[cache_key]
 
     session = async_get_clientsession(hass)
     lookups = []
     if amap_key:
-        lookups.append(_amap_with_coord_guess(session, lat_f, lon_f, amap_key))
+        lookups.append(_amap(session, lat_f, lon_f, amap_key))
     lookups.append(_nominatim(session, lat_f, lon_f))
 
     for coro in lookups:
@@ -282,7 +282,7 @@ async def async_reverse_geocode(
             _LOGGER.debug("reverse geocode error: %s", err)
             continue
         if result and result.get("address"):
-            _CACHE[cache_key] = result
+            _cache_put(cache_key, result)
             return result
 
     try:
@@ -291,6 +291,6 @@ async def async_reverse_geocode(
         _LOGGER.debug("bigdatacloud error: %s", err)
         result = None
     if result:
-        _CACHE[cache_key] = result
+        _cache_put(cache_key, result)
         return result
     return None

@@ -36,6 +36,33 @@ REDACT_KEYS = {
 }
 # 含 VIN / 经纬度 / 地址的实体不暴露 state 值。
 SENSITIVE_ENTITY_KEYS = {"vin", "lat", "lon", "coord", "place", "location", "address"}
+# 异常分类：诊断只输出类型 + 分类，不输出原始 message（可能带 URL/账号文案）。
+_EXC_CATEGORIES = {
+    "ExeedAuthError": "auth",
+    "ExeedApiError": "api",
+    "ConfigEntryAuthFailed": "auth",
+    "UpdateFailed": "update",
+    "ClientError": "network",
+    "ClientConnectorError": "network",
+    "ServerDisconnectedError": "network",
+    "ClientResponseError": "network",
+    "TimeoutError": "timeout",
+    "ServerTimeoutError": "timeout",
+}
+
+
+def _exception_class(exc: Any) -> str | None:
+    """异常的类型 + 分类码，不含 message/URL/账号等可能泄露的原始文本。"""
+    if exc is None:
+        return None
+    name = type(exc).__name__
+    category = _EXC_CATEGORIES.get(name)
+    if category is None:
+        for base in type(exc).__mro__:
+            category = _EXC_CATEGORIES.get(base.__name__)
+            if category:
+                break
+    return f"{name} ({category or 'other'})"
 # Fields that are safe to expose from the status payload.
 KEEP_FIELDS = {
     "electricitySurplus", "oilSurplus", "odometer", "chargingFlag", "doorLock",
@@ -82,7 +109,7 @@ async def async_get_config_entry_diagnostics(
                 else None
             ),
             "failures": getattr(coordinator, "failures", None),
-            "last_exception": f"{type(last_exc).__name__}: {last_exc}" if last_exc else None,
+            "last_exception": _exception_class(last_exc),
             "eapp_token_exp": (getattr(coordinator, "token_info", None) or {}).get("exp"),
             "sdk_token_exp": (
                 token_exp(getattr(data.get("api"), "sdk_token", None))
@@ -100,9 +127,8 @@ async def async_get_config_entry_diagnostics(
             if item.unique_id.startswith(entry.entry_id)
             else item.unique_id
         )
-        sensitive = suffix in SENSITIVE_ENTITY_KEYS or any(
-            suffix.endswith(f"_{k}") for k in SENSITIVE_ENTITY_KEYS
-        )
+        low = suffix.lower()
+        sensitive = any(k in low for k in SENSITIVE_ENTITY_KEYS)
         ents.append(
             {
                 "entity_id": item.entity_id,
